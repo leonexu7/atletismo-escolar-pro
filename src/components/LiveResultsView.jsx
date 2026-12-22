@@ -17,7 +17,14 @@ import {
 import { OFFICIAL_EVENTS, isFieldEvent, isRelayEvent } from '../constants/events';
 import { formatTrackTime, formatFieldDistance } from '../utils/timeFormatter';
 import { evaluateFieldAttempts, rankFieldEventCompetitors, rankTrackEventRunners } from '../utils/tieBreaker';
-import { generateAwardsDiplomasPDF, generateAwardPresentationSheetPDF } from '../utils/pdfGenerator';
+import { filterAthletesByCategory } from '../utils/athleticsEngine';
+import { computeSchoolMedalTable } from '../utils/medalTable';
+import {
+  generateAwardsDiplomasPDF,
+  generateAwardPresentationSheetPDF,
+  generateSchoolMedalTablePDF
+} from '../utils/pdfGenerator';
+import { useToast } from '../context/ToastContext';
 import AwardPresentationSheetModal from './AwardPresentationSheetModal';
 
 export default function LiveResultsView({
@@ -27,11 +34,22 @@ export default function LiveResultsView({
   schools = [],
   results = {},
   initialEventId = 'campo_longitud',
-  initialGender = null
+  initialGender = null,
+  initialCategory = null,
+  initialViewMode = 'podium'
 }) {
+  const { toast } = useToast();
+  const isByGrades = tournament?.categoryGroupingMode === 'by_grades';
+
+  const [viewMode, setViewMode] = useState(initialViewMode === 'medals' ? 'medals' : 'podium');
   const [selectedEventId, setSelectedEventId] = useState(initialEventId);
   const [selectedGender, setSelectedGender] = useState(
     initialGender === 'F' || initialGender === 'M' ? initialGender : 'M'
+  );
+  const [selectedCategory, setSelectedCategory] = useState(
+    initialCategory === 'infantil_menor' || initialCategory === 'infantil_mayor'
+      ? initialCategory
+      : 'infantil_mayor'
   );
   const [isAwardSheetOpen, setIsAwardSheetOpen] = useState(false);
 
@@ -45,9 +63,28 @@ export default function LiveResultsView({
     }
   }, [initialGender]);
 
+  useEffect(() => {
+    if (initialCategory === 'infantil_menor' || initialCategory === 'infantil_mayor') {
+      setSelectedCategory(initialCategory);
+    }
+  }, [initialCategory]);
+
+  useEffect(() => {
+    if (initialViewMode === 'medals' || initialViewMode === 'podium') {
+      setViewMode(initialViewMode);
+    }
+  }, [initialViewMode]);
+
   const activeEvent = OFFICIAL_EVENTS.find(e => e.id === selectedEventId) || OFFICIAL_EVENTS[0];
   const isField = isFieldEvent(activeEvent.id);
   const isRelay = isRelayEvent(activeEvent.id);
+  const activeCategoryLabel = isByGrades && !isRelay
+    ? (selectedCategory === 'infantil_menor' ? 'Infantil Menor 3°-4°' : 'Infantil Mayor 5°-6°')
+    : '';
+
+  const medalTable = useMemo(() => {
+    return computeSchoolMedalTable({ athletes, schools, relays, results, tournament });
+  }, [athletes, schools, relays, results, tournament]);
 
   const eventAthletes = useMemo(() => {
     if (isRelay) {
@@ -69,11 +106,13 @@ export default function LiveResultsView({
         });
     }
 
-    return athletes.filter(a => {
+    const byEventAndGender = athletes.filter(a => {
       const matchEvent = (a.eventIds || []).includes(activeEvent.id);
       const matchGender = activeEvent.id.includes('mixto') ? true : a.gender === selectedGender;
       return matchEvent && matchGender;
-    }).map(a => {
+    });
+    const byCat = filterAthletesByCategory(byEventAndGender, tournament?.categoryGroupingMode, selectedCategory);
+    return byCat.map(a => {
       const school = schools.find(s => s.id === a.schoolId);
       return {
         ...a,
@@ -81,7 +120,7 @@ export default function LiveResultsView({
         schoolShort: school?.shortName || 'Escuela'
       };
     });
-  }, [athletes, relays, schools, activeEvent.id, selectedGender, isRelay]);
+  }, [athletes, relays, schools, activeEvent.id, selectedGender, isRelay, tournament?.categoryGroupingMode, selectedCategory]);
 
   const eventResults = results[activeEvent.id] || {};
 
@@ -154,15 +193,217 @@ export default function LiveResultsView({
   const handleDownloadAwardSheetPDF = () => {
     const hasAnyResult = rankedList.some(w => isField ? w.hasValidMark : (w.status === 'valid' && w.timeSeconds));
     if (!hasAnyResult) {
-      alert('Aún no hay atletas premiados con marcas oficiales registradas en esta prueba.');
+      toast.warning('Aún no hay atletas premiados con marcas oficiales registradas en esta prueba.');
       return;
     }
-    const genderLabel = effectiveGender === 'MIXED' ? 'Mixto' : effectiveGender === 'F' ? 'Femenil' : 'Varonil';
+    const baseGender = effectiveGender === 'MIXED' ? 'Mixto' : effectiveGender === 'F' ? 'Femenil' : 'Varonil';
+    const genderLabel = activeCategoryLabel ? `${baseGender} • ${activeCategoryLabel}` : baseGender;
     generateAwardPresentationSheetPDF(rankedList, activeEvent, tournament, genderLabel);
   };
 
+  const handleDownloadDiplomasPDF = () => {
+    const validTop3 = rankedList
+      .filter(w => isField ? (w.hasValidMark && w.bestMark > 0) : (w.status === 'valid' && w.timeSeconds > 0))
+      .slice(0, 3);
+    if (validTop3.length === 0) {
+      toast.warning('No hay ganadores con marca oficial registrada para emitir diplomas.');
+      return;
+    }
+    generateAwardsDiplomasPDF(validTop3, activeEvent, tournament);
+    toast.success(`Diplomas generados para ${validTop3.length} medallista(s).`);
+  };
+
+  const handleDownloadMedalTablePDF = () => {
+    generateSchoolMedalTablePDF(medalTable, tournament);
+    toast.success('Medallero General en PDF descargado.');
+  };
+
+  const top3Schools = medalTable.slice(0, 3);
+
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 space-y-5">
+      {/* Selector de Vista: Podio por Prueba vs Medallero por Escuelas */}
+      <div className="bg-white border border-slate-200/90 rounded-2xl p-2 shadow-2xs flex flex-wrap items-center justify-between gap-2">
+        <div className="flex bg-slate-100 p-1 rounded-xl">
+          <button
+            type="button"
+            onClick={() => setViewMode('podium')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all ${
+              viewMode === 'podium'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Trophy className="w-3.5 h-3.5 text-amber-500" />
+            <span>Podio por Prueba</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('medals')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-all ${
+              viewMode === 'medals'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Medal className="w-3.5 h-3.5 text-rose-500" />
+            <span>Medallero por Escuelas</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2 pr-1">
+          {viewMode === 'medals' && (
+            <button
+              type="button"
+              onClick={handleDownloadMedalTablePDF}
+              className="px-3 py-1.5 bg-slate-900 hover:bg-black text-white rounded-xl font-bold text-xs flex items-center space-x-1.5 transition-colors shadow-2xs"
+            >
+              <Download className="w-3.5 h-3.5 text-amber-400" />
+              <span>Descargar Medallero PDF</span>
+            </button>
+          )}
+          <button
+            onClick={handleLaunchConfetti}
+            className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl font-bold text-xs flex items-center space-x-1.5 transition-colors shadow-2xs"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+            <span>Celebrar</span>
+          </button>
+        </div>
+      </div>
+
+      {viewMode === 'medals' ? (
+        <div className="space-y-5">
+          {/* Top 3 Escuelas */}
+          <div className="bg-white border border-slate-200/90 rounded-3xl p-5 sm:p-8 shadow-xs">
+            <div className="text-center mb-6">
+              <span className="text-[11px] font-bold text-rose-600 uppercase tracking-widest block mb-0.5">
+                Clasificación General del Torneo
+              </span>
+              <h3 className="text-xl sm:text-2xl font-black text-slate-900 uppercase">
+                Medallero Oficial por Escuelas
+              </h3>
+              <p className="text-xs text-slate-500 mt-1">
+                Sistema de puntuación escolar: <strong>Oro = 5 pts</strong> • <strong>Plata = 3 pts</strong> • <strong>Bronce = 1 pt</strong>
+                {isByGrades ? ' (Modalidad por categorías)' : ' (Categoría única primaria)'}
+              </p>
+            </div>
+
+            {top3Schools.length === 0 ? (
+              <div className="text-center py-10 text-slate-400 text-xs italic bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                Aún no hay escuelas registradas en este torneo.
+              </div>
+            ) : (
+              <div className={`grid grid-cols-1 gap-4 mx-auto ${
+                top3Schools.length === 1
+                  ? 'max-w-sm'
+                  : top3Schools.length === 2
+                  ? 'sm:grid-cols-2 max-w-2xl'
+                  : 'sm:grid-cols-3 max-w-4xl'
+              }`}>
+                {top3Schools.map((sch, idx) => {
+                  const styleCfg = idx === 0
+                    ? { bg: 'bg-amber-50/70 border-amber-300', badge: 'bg-amber-400 text-amber-950', label: '1º Lugar General' }
+                    : idx === 1
+                    ? { bg: 'bg-slate-50 border-slate-300', badge: 'bg-slate-300 text-slate-900', label: '2º Lugar General' }
+                    : { bg: 'bg-orange-50/60 border-orange-200', badge: 'bg-amber-700 text-white', label: '3º Lugar General' };
+
+                  return (
+                    <div
+                      key={sch.schoolId}
+                      className={`rounded-2xl border p-4 text-center flex flex-col items-center justify-between shadow-2xs ${styleCfg.bg}`}
+                    >
+                      <div className={`w-11 h-11 rounded-full font-athletic text-xl font-black flex items-center justify-center mb-2 shadow-xs ${styleCfg.badge}`}>
+                        {sch.rank}º
+                      </div>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{styleCfg.label}</span>
+                      <h4 className="font-black text-sm text-slate-900 mt-0.5 line-clamp-2">{sch.schoolName}</h4>
+                      <div className="flex items-center gap-2 mt-3 text-xs font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-200">O: {sch.gold}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-800 border border-slate-300">P: {sch.silver}</span>
+                        <span className="px-2 py-0.5 rounded-full bg-orange-100 text-amber-900 border border-orange-200">B: {sch.bronze}</span>
+                      </div>
+                      <div className="mt-2.5 text-xs text-slate-600">
+                        <strong className="text-slate-900 font-athletic text-lg">{sch.points}</strong> pts • {sch.totalMedals} medalla(s)
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Tabla Completa del Medallero */}
+          <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h4 className="font-bold text-sm sm:text-base text-slate-900">
+                Tabla General de Posiciones ({medalTable.length} escuelas)
+              </h4>
+              <button
+                type="button"
+                onClick={handleDownloadMedalTablePDF}
+                className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center space-x-1.5"
+              >
+                <FileText className="w-3.5 h-3.5 text-rose-600" />
+                <span>Medallero PDF</span>
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs text-slate-700">
+                <thead className="bg-slate-50 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200">
+                  <tr>
+                    <th className="py-2.5 px-3">Pos</th>
+                    <th className="py-2.5 px-3">Escuela Primaria</th>
+                    <th className="py-2.5 px-3 text-center">Atletas</th>
+                    <th className="py-2.5 px-3 text-center text-amber-700">Oro</th>
+                    <th className="py-2.5 px-3 text-center text-slate-600">Plata</th>
+                    <th className="py-2.5 px-3 text-center text-amber-800">Bronce</th>
+                    <th className="py-2.5 px-3 text-center">Total</th>
+                    <th className="py-2.5 px-3 text-center">Puntos</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {medalTable.length === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="py-6 text-center text-slate-400 italic">
+                        Sin datos de escuelas para mostrar.
+                      </td>
+                    </tr>
+                  ) : (
+                    medalTable.map((row, idx) => (
+                      <tr key={row.schoolId} className={idx < 3 && row.totalMedals > 0 ? 'bg-amber-50/20' : 'hover:bg-slate-50/60'}>
+                        <td className="py-2.5 px-3 font-bold">
+                          <span className={`inline-flex items-center justify-center min-w-[26px] h-6 px-1.5 rounded-md text-[11px] font-bold ${
+                            row.totalMedals > 0 && row.rank === 1 ? 'bg-amber-400 text-amber-950' :
+                            row.totalMedals > 0 && row.rank === 2 ? 'bg-slate-300 text-slate-900' :
+                            row.totalMedals > 0 && row.rank === 3 ? 'bg-amber-700 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}>
+                            {row.rank}º
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <p className="font-bold text-slate-900">{row.schoolName}</p>
+                          {(row.cct || row.zone) && (
+                            <p className="text-[10px] text-slate-400">{[row.cct, row.zone].filter(Boolean).join(' • ')}</p>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 text-center text-slate-500">{row.athletesCount}</td>
+                        <td className="py-2.5 px-3 text-center font-black text-amber-700">{row.gold}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-700">{row.silver}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-amber-800">{row.bronze}</td>
+                        <td className="py-2.5 px-3 text-center font-bold text-slate-900">{row.totalMedals}</td>
+                        <td className="py-2.5 px-3 text-center font-athletic text-base font-black text-slate-900">{row.points}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Selector de Prueba */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-6 shadow-xs">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
@@ -180,7 +421,7 @@ export default function LiveResultsView({
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!activeEvent.id.includes('mixto') && !activeEvent.id.includes('relevo') && (
               <div className="flex bg-slate-100 p-1 rounded-xl">
                 <button
@@ -202,13 +443,28 @@ export default function LiveResultsView({
               </div>
             )}
 
-            <button
-              onClick={handleLaunchConfetti}
-              className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl font-bold text-xs flex items-center space-x-1.5 transition-colors shadow-xs"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-              <span>Celebrar</span>
-            </button>
+            {isByGrades && !isRelay && (
+              <div className="flex bg-slate-100 p-1 rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('infantil_menor')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                    selectedCategory === 'infantil_menor' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Infantil Menor 3°-4°
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCategory('infantil_mayor')}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
+                    selectedCategory === 'infantil_mayor' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Infantil Mayor 5°-6°
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -242,7 +498,7 @@ export default function LiveResultsView({
           <h3 className="text-xl sm:text-2xl font-black text-slate-900 uppercase">
             {isRelay
               ? activeEvent.name
-              : `${activeEvent.name} (${selectedGender === 'M' ? 'Varonil' : 'Femenil'})`}
+              : `${activeEvent.name} (${selectedGender === 'M' ? 'Varonil' : 'Femenil'}${activeCategoryLabel ? ` • ${activeCategoryLabel}` : ''})`}
           </h3>
           <p className="text-xs text-slate-500">
             {isField ? 'Clasificación por MEJOR MARCA VÁLIDA (Reglamento World Athletics)' : 'Clasificación por menor tiempo de carrera'}
@@ -362,6 +618,18 @@ export default function LiveResultsView({
             <Download className="w-4 h-4" />
             <span>Descargar Hoja en PDF</span>
           </button>
+
+          {tournament?.enableDiplomas && (
+            <button
+              type="button"
+              onClick={handleDownloadDiplomasPDF}
+              className="px-4 py-2.5 bg-slate-900 hover:bg-black text-white font-bold text-xs rounded-xl shadow-2xs flex items-center space-x-2 transition-all active:scale-95"
+              title="Generar diplomas oficiales personalizados para 1º, 2º y 3º lugar"
+            >
+              <Award className="w-4 h-4 text-amber-400" />
+              <span>Descargar Diplomas (1º–3º)</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -453,9 +721,12 @@ export default function LiveResultsView({
         onClose={() => setIsAwardSheetOpen(false)}
         event={activeEvent}
         gender={effectiveGender}
+        categoryLabel={activeCategoryLabel}
         tournament={tournament}
         rankedList={rankedList}
       />
+        </>
+      )}
     </div>
   );
 }

@@ -27,6 +27,7 @@ export function evaluateFieldAttempts(attempts = []) {
   const hasDnsAttempt = recordedAttempts.some(a => a.status === 'dns');
   const isPending = recordedAttempts.length === 0;
   const hasOnlyFouls = recordedAttempts.length > 0 && validMarks.length === 0 && hasFoulAttempt;
+  const isDns = recordedAttempts.length > 0 && validMarks.length === 0 && !hasFoulAttempt && hasDnsAttempt;
   const hasOnlyPasses = recordedAttempts.length > 0 && validMarks.length === 0 && !hasFoulAttempt && !hasDnsAttempt;
 
   return {
@@ -37,6 +38,7 @@ export function evaluateFieldAttempts(attempts = []) {
     hasValidMark: validMarks.length > 0,
     hasOnlyFouls,
     hasOnlyPasses,
+    isDns,
     isPending,
     recordedCount: recordedAttempts.length,
     attemptsDetails: attempts

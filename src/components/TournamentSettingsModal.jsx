@@ -20,6 +20,7 @@ import {
   Calendar
 } from 'lucide-react';
 import { exportTournamentBackupToFile, importTournamentFromFile, MASTER_RECOVERY_KEY } from '../utils/storage';
+import { useToast } from '../context/ToastContext';
 import defaultBannerLogo from '../assets/puebla_sep_banner.jpg';
 
 export default function TournamentSettingsModal({
@@ -33,7 +34,14 @@ export default function TournamentSettingsModal({
   fullState,
   isAdmin = false
 }) {
+  const { toast } = useToast();
   const [formData, setFormData] = useState({ ...tournament });
+
+  useEffect(() => {
+    if (isOpen && tournament) {
+      setFormData({ ...tournament });
+    }
+  }, [isOpen, tournament]);
   const [isSecretPanelUnlocked, setIsSecretPanelUnlocked] = useState(false);
   const [isDeadlineUnlocked, setIsDeadlineUnlocked] = useState(false);
   const [showAirKeyboardInput, setShowAirKeyboardInput] = useState(false);
@@ -53,9 +61,9 @@ export default function TournamentSettingsModal({
     const officialPin = formData.adminPin || tournament?.adminPin || 'atletismo2026';
     if (entered.trim() === officialPin.trim()) {
       setIsDeadlineUnlocked(true);
-      alert('Acceso concedido. Ahora puedes modificar la fecha límite de inscripciones.');
+      toast.success('Acceso concedido. Ahora puedes modificar la fecha límite de inscripciones.');
     } else {
-      alert('Contraseña de Mesa de Control incorrecta.');
+      toast.error('Contraseña de Mesa de Control incorrecta.');
     }
   };
 
@@ -122,14 +130,48 @@ export default function TournamentSettingsModal({
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      alert('Por favor selecciona un archivo de imagen válido (PNG, JPG, SVG, WebP).');
+      toast.error('Por favor selecciona un archivo de imagen válido (PNG, JPG, SVG, WebP).');
       return;
     }
 
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const base64Data = ev.target.result;
-      setFormData(prev => ({ ...prev, customLogo: base64Data }));
+      const dataUrl = ev.target.result;
+      // Redimensionar/comprimir via canvas para no rebasar el límite de 1 MiB de Firestore
+      const img = new window.Image();
+      img.onload = () => {
+        try {
+          const maxW = 800;
+          const maxH = 240;
+          let targetW = img.width || maxW;
+          let targetH = img.height || maxH;
+          if (targetW > maxW || targetH > maxH) {
+            const scale = Math.min(maxW / targetW, maxH / targetH);
+            targetW = Math.max(1, Math.round(targetW * scale));
+            targetH = Math.max(1, Math.round(targetH * scale));
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const compressed = canvas.toDataURL('image/jpeg', 0.85);
+          const finalUrl = compressed.length < dataUrl.length ? compressed : dataUrl;
+          setFormData(prev => ({ ...prev, customLogo: finalUrl }));
+          const kb = Math.round((finalUrl.length * 0.75) / 1024);
+          toast.success(`Logotipo optimizado y listo (${kb} KB). Pulsa "Guardar Ajustes".`);
+        } catch (_) {
+          setFormData(prev => ({ ...prev, customLogo: dataUrl }));
+          toast.info('Logotipo cargado. Pulsa "Guardar Ajustes".');
+        }
+      };
+      img.onerror = () => {
+        setFormData(prev => ({ ...prev, customLogo: dataUrl }));
+        toast.info('Logotipo cargado. Pulsa "Guardar Ajustes".');
+      };
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
     if (logoInputRef.current) logoInputRef.current.value = '';
@@ -138,6 +180,7 @@ export default function TournamentSettingsModal({
   const handleSave = (e) => {
     e.preventDefault();
     onSaveTournament(formData);
+    toast.success('Ajustes del torneo guardados.');
     onClose();
   };
 
@@ -149,11 +192,13 @@ export default function TournamentSettingsModal({
       const importedState = await importTournamentFromFile(file);
       if (window.confirm('¿Deseas restaurar este respaldo? Reemplazará los datos actuales.')) {
         onSaveTournament(importedState.tournament, importedState);
-        alert('Torneo restaurado exitosamente.');
+        toast.success('Respaldo del torneo restaurado exitosamente.');
         onClose();
       }
     } catch (err) {
-      alert(`Error al importar archivo: ${err.message}`);
+      toast.error(`Error al importar archivo: ${err.message}`);
+    } finally {
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
@@ -451,7 +496,12 @@ export default function TournamentSettingsModal({
                 onChange={(e) => handleChange('lanesCount', parseInt(e.target.value, 10))}
                 className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:bg-white focus:ring-2 focus:ring-rose-400 outline-none"
               >
+                <option value={2}>2 Carriles</option>
+                <option value={3}>3 Carriles</option>
+                <option value={4}>4 Carriles</option>
+                <option value={5}>5 Carriles</option>
                 <option value={6}>6 Carriles (Escolar)</option>
+                <option value={7}>7 Carriles</option>
                 <option value={8}>8 Carriles (Olímpica)</option>
               </select>
             </div>
@@ -573,10 +623,10 @@ export default function TournamentSettingsModal({
                       type="button"
                       onClick={() => {
                         if (!formData.adminPin || formData.adminPin.trim().length < 4) {
-                          alert('La contraseña debe tener al menos 4 caracteres.');
+                          toast.error('La contraseña debe tener al menos 4 caracteres.');
                           return;
                         }
-                        alert('¡Contraseña actualizada! Recuerda pulsar "Guardar Ajustes" para aplicar los cambios permanentemente.');
+                        toast.info('Contraseña preparada. Pulsa "Guardar Ajustes" para aplicarla permanentemente.');
                         setIsSecretPanelUnlocked(false);
                       }}
                       className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold rounded-xl shadow-2xs transition-colors shrink-0"

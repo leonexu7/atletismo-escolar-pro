@@ -19,6 +19,7 @@ export default function AwardPresentationSheetModal({
   onClose,
   event,
   gender = 'M',
+  categoryLabel = '',
   tournament = {},
   rankedList = []
 }) {
@@ -30,11 +31,12 @@ export default function AwardPresentationSheetModal({
   const silverWinner = rankedList[1];
   const bronzeWinner = rankedList[2];
 
-  const genderLabel = event?.id?.includes('mixto')
+  const baseGenderLabel = event?.id?.includes('mixto')
     ? 'Mixto'
     : gender === 'F'
     ? 'Femenil (Niñas)'
     : 'Varonil (Niños)';
+  const genderLabel = categoryLabel ? `${baseGenderLabel} • ${categoryLabel}` : baseGenderLabel;
 
   const handleDownloadPDF = () => {
     generateAwardPresentationSheetPDF(rankedList, event, tournament, genderLabel);

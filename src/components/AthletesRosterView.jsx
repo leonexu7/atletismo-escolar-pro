@@ -18,24 +18,30 @@ import {
   ArrowUpDown,
   BookOpen,
   Calendar,
-  Lock
+  Lock,
+  Tag,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { OFFICIAL_EVENTS, isTrackEvent, isFieldEvent } from '../constants/events';
 import { exportMasterAthletesRosterToExcel } from '../utils/excelHandler';
-import { generateMasterAthletesRosterPDF } from '../utils/pdfGenerator';
+import { generateMasterAthletesRosterPDF, generateAthleteBibsPDF } from '../utils/pdfGenerator';
 import { calculateAge, isRegistrationDeadlineExpired, formatDeadlineFriendly } from '../utils/timeFormatter';
+import { useToast } from '../context/ToastContext';
 
 const PAGE_SIZE = 30;
 
 export default function AthletesRosterView({
   tournament,
   athletes = [],
+  relays = [],
   schools = [],
   onUpdateAthlete,
   onDeleteAthlete,
   isAdmin = false,
   onOpenAdminLogin
 }) {
+  const { toast } = useToast();
   const isDeadlineExpired = isRegistrationDeadlineExpired(tournament);
   const isLockedForTeacher = isDeadlineExpired && !isAdmin;
   const [searchTerm, setSearchTerm] = useState('');
@@ -47,6 +53,7 @@ export default function AthletesRosterView({
   const [sortAsc, setSortAsc] = useState(true);
   const [currentPage, setCurrentPage] = useState(1);
   const [showAllRows, setShowAllRows] = useState(false);
+  const [showSchoolsPanel, setShowSchoolsPanel] = useState(false);
 
   // Modal de edición de atleta en padrón
   const [editingAthlete, setEditingAthlete] = useState(null);
@@ -278,19 +285,41 @@ export default function AthletesRosterView({
         </div>
 
         {/* Botones de Descarga Oficial */}
-        <div className="flex items-center space-x-2 self-end md:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-end md:self-auto">
           <button
             type="button"
-            onClick={() => exportMasterAthletesRosterToExcel(athletes, schools, tournament)}
+            onClick={() => {
+              exportMasterAthletesRosterToExcel(athletes, schools, tournament, relays);
+              toast.success('Excel maestro descargado (Padrón, Escuelas y Relevos).');
+            }}
             className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-2xs"
-            title="Descargar padrón maestro completo en Excel"
+            title="Descargar padrón maestro completo en Excel con hojas de Escuelas y Relevos"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
             <span>Excel (.xlsx)</span>
           </button>
           <button
             type="button"
-            onClick={() => generateMasterAthletesRosterPDF(athletes, schools, tournament)}
+            onClick={() => {
+              if (filteredAthletes.length === 0) {
+                toast.info('No hay atletas visibles con los filtros actuales para imprimir dorsales.');
+                return;
+              }
+              generateAthleteBibsPDF(filteredAthletes, schools, tournament);
+              toast.success(`PDF de dorsales generado (${filteredAthletes.length} competidores).`);
+            }}
+            className="px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-2xs"
+            title="Generar dorsales recortables 2×2 por hoja en PDF"
+          >
+            <Tag className="w-4 h-4 text-amber-600" />
+            <span>Dorsales PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              generateMasterAthletesRosterPDF(athletes, schools, tournament);
+              toast.success('Planilla oficial de cotejo en PDF descargada.');
+            }}
             className="px-3.5 py-2 bg-slate-900 hover:bg-black text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-2xs"
             title="Generar planilla de cotejo en PDF para impresión"
           >
@@ -358,16 +387,83 @@ export default function AthletesRosterView({
           </div>
         </div>
 
-        <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-2xs flex items-center space-x-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center font-athletic text-xl font-bold flex-shrink-0">
-            {stats.schoolsCount}
+        <button
+          type="button"
+          onClick={() => setShowSchoolsPanel(prev => !prev)}
+          className={`bg-white border rounded-2xl p-3.5 shadow-2xs flex items-center justify-between text-left transition-all ${
+            showSchoolsPanel ? 'border-emerald-400 ring-2 ring-emerald-100' : 'border-slate-200/90 hover:border-emerald-300'
+          }`}
+          title="Ver / ocultar resumen de escuelas registradas"
+        >
+          <div className="flex items-center space-x-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center font-athletic text-xl font-bold flex-shrink-0">
+              {stats.schoolsCount}
+            </div>
+            <div className="truncate">
+              <span className="text-[11px] font-semibold text-slate-500 block truncate">Escuelas ({schools.length})</span>
+              <span className="text-xs font-bold text-emerald-800">{showSchoolsPanel ? 'Ocultar lista' : 'Ver escuelas'}</span>
+            </div>
           </div>
-          <div className="truncate">
-            <span className="text-[11px] font-semibold text-slate-500 block truncate">Escuelas</span>
-            <span className="text-xs font-bold text-emerald-800">{stats.schoolsCount} Participantes</span>
-          </div>
-        </div>
+          {showSchoolsPanel ? <ChevronUp className="w-4 h-4 text-emerald-600 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
+        </button>
       </div>
+
+      {/* Panel Desplegable de Escuelas Registradas */}
+      {showSchoolsPanel && (
+        <div className="bg-white border border-emerald-200 rounded-2xl p-4 shadow-xs space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-xs sm:text-sm text-slate-900 flex items-center space-x-1.5">
+              <School className="w-4 h-4 text-emerald-600" />
+              <span>Escuelas Registradas ({schools.length}) — Haz clic para filtrar</span>
+            </h3>
+            {selectedSchoolId !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setSelectedSchoolId('ALL')}
+                className="text-[11px] font-bold text-emerald-700 hover:underline"
+              >
+                Mostrar todas
+              </button>
+            )}
+          </div>
+          {schools.length === 0 ? (
+            <p className="text-xs text-slate-400 italic">Aún no hay escuelas registradas.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+              {schools.map(sch => {
+                const schAthletes = athletes.filter(a => a.schoolId === sch.id);
+                const schRelays = relays.filter(r => r.schoolId === sch.id);
+                const isActive = selectedSchoolId === sch.id;
+                return (
+                  <button
+                    key={sch.id}
+                    type="button"
+                    onClick={() => setSelectedSchoolId(isActive ? 'ALL' : sch.id)}
+                    className={`p-3 rounded-xl border text-left transition-all space-y-1 ${
+                      isActive
+                        ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300'
+                        : 'bg-slate-50 border-slate-200 hover:bg-emerald-50/40 hover:border-emerald-300'
+                    }`}
+                  >
+                    <div className="font-bold text-slate-900 truncate">{sch.name}</div>
+                    <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-2">
+                      {sch.cct && <span className="font-mono font-semibold text-slate-700">CCT: {sch.cct}</span>}
+                      {sch.zone && <span>• {sch.zone}</span>}
+                      {sch.inspection && <span>• {sch.inspection}</span>}
+                    </div>
+                    <div className="flex items-center justify-between pt-1 text-[11px]">
+                      <span className="text-slate-600 truncate pr-2">{sch.coachName || 'Profesor por asignar'}</span>
+                      <span className="font-bold text-emerald-700 shrink-0">
+                        {schAthletes.length} atl. {schRelays.length > 0 ? `• ${schRelays.length} rel.` : ''}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Barra de Filtros y Búsqueda */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-xs space-y-3">

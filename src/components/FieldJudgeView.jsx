@@ -18,7 +18,11 @@ import {
 import { OFFICIAL_EVENTS, isFieldEvent } from '../constants/events';
 import { formatFieldDistance, parseFieldDistance } from '../utils/timeFormatter';
 import { evaluateFieldAttempts, rankFieldEventCompetitors } from '../utils/tieBreaker';
+import { filterAthletesByCategory } from '../utils/athleticsEngine';
 import { generateOfficialFieldSheetPDF } from '../utils/pdfGenerator';
+import { useToast } from '../context/ToastContext';
+
+const FIELD_PAGE_SIZE = 20;
 
 export default function FieldJudgeView({
   tournament,
@@ -30,10 +34,16 @@ export default function FieldJudgeView({
   isAdmin = false,
   onOpenAdminLogin
 }) {
+  const { toast } = useToast();
   const fieldEvents = OFFICIAL_EVENTS.filter(e => isFieldEvent(e.id));
+  const isByGrades = tournament?.categoryGroupingMode === 'by_grades';
 
   const [selectedEventId, setSelectedEventId] = useState('campo_longitud');
   const [selectedGender, setSelectedGender] = useState('M');
+  const [selectedCategory, setSelectedCategory] = useState('infantil_mayor');
+  const [statusFilter, setStatusFilter] = useState('all'); // all | pending | recorded
+  const [currentPage, setCurrentPage] = useState(1);
+  const [showAllAthletes, setShowAllAthletes] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
 
   // Aviso temporal de Sesión Activa de Mesa de Control (Auto-ocultado a los 10 segundos)
@@ -87,11 +97,13 @@ export default function FieldJudgeView({
   const activeEvent = fieldEvents.find(e => e.id === selectedEventId) || fieldEvents[0];
 
   const eligibleAthletes = useMemo(() => {
-    return athletes.filter(a => {
+    const byEventAndGender = athletes.filter(a => {
       const matchEvent = (a.eventIds || []).includes(activeEvent.id);
       const matchGender = a.gender === selectedGender;
       return matchEvent && matchGender;
-    }).map((a, idx) => {
+    });
+    const byCat = filterAthletesByCategory(byEventAndGender, tournament?.categoryGroupingMode, selectedCategory);
+    return byCat.map((a, idx) => {
       const school = schools.find(s => s.id === a.schoolId);
       return {
         ...a,
@@ -100,23 +112,32 @@ export default function FieldJudgeView({
         schoolShort: school?.shortName || 'Escuela'
       };
     });
-  }, [athletes, schools, activeEvent.id, selectedGender]);
-
-  // Filtrado de competidores por el buscador
-  const displayedAthletes = useMemo(() => {
-    if (!searchTerm.trim()) return eligibleAthletes;
-    const term = searchTerm.toLowerCase().trim();
-    return eligibleAthletes.filter(ath =>
-      ath.fullName.toLowerCase().includes(term) ||
-      String(ath.bibNumber || '').includes(term) ||
-      (ath.schoolName && ath.schoolName.toLowerCase().includes(term))
-    );
-  }, [eligibleAthletes, searchTerm]);
+  }, [athletes, schools, activeEvent.id, selectedGender, tournament?.categoryGroupingMode, selectedCategory]);
 
   const eventResults = results[activeEvent.id] || {};
   const currentFieldEntries = eventResults.fieldEntries || [];
 
   const [localAttempts, setLocalAttempts] = useState({});
+  const hasUnsavedChanges = Object.keys(localAttempts).length > 0;
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, statusFilter, selectedEventId, selectedGender, selectedCategory]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  const confirmDiscardDraft = () => {
+    if (!hasUnsavedChanges) return true;
+    return window.confirm('Tienes intentos en borrador sin guardar. ¿Deseas descartar los cambios?');
+  };
 
   const getAthleteAttempts = (athleteId) => {
     if (localAttempts[athleteId]) return localAttempts[athleteId];
@@ -130,6 +151,8 @@ export default function FieldJudgeView({
             ? 'X'
             : a.status === 'pass'
             ? '-'
+            : a.status === 'dns'
+            ? 'DNS'
             : a.value !== null && a.value !== undefined
             ? String(a.value)
             : '',
@@ -142,6 +165,45 @@ export default function FieldJudgeView({
       { attemptNum: 2, valStr: '', status: 'pending' },
       { attemptNum: 3, valStr: '', status: 'pending' }
     ];
+  };
+
+  // Filtrado de competidores por buscador y estado
+  const displayedAthletes = useMemo(() => {
+    let list = eligibleAthletes;
+    if (searchTerm.trim()) {
+      const term = searchTerm.toLowerCase().trim();
+      list = list.filter(ath =>
+        ath.fullName.toLowerCase().includes(term) ||
+        String(ath.bibNumber || '').includes(term) ||
+        (ath.schoolName && ath.schoolName.toLowerCase().includes(term))
+      );
+    }
+    if (statusFilter !== 'all') {
+      list = list.filter(ath => {
+        const atts = getAthleteAttempts(ath.id);
+        const hasAny = atts.some(a => a && a.status && a.status !== 'pending');
+        return statusFilter === 'recorded' ? hasAny : !hasAny;
+      });
+    }
+    return list;
+  }, [eligibleAthletes, searchTerm, statusFilter, localAttempts, currentFieldEntries]);
+
+  const totalPages = Math.max(1, Math.ceil(displayedAthletes.length / FIELD_PAGE_SIZE));
+  const safePage = Math.min(currentPage, totalPages);
+  const paginatedAthletes = showAllAthletes
+    ? displayedAthletes
+    : displayedAthletes.slice((safePage - 1) * FIELD_PAGE_SIZE, safePage * FIELD_PAGE_SIZE);
+
+  const handleMarkAthleteDNS = (athleteId) => {
+    if (!isAdmin) return;
+    setLocalAttempts(prev => ({
+      ...prev,
+      [athleteId]: [
+        { attemptNum: 1, valStr: 'DNS', status: 'dns' },
+        { attemptNum: 2, valStr: 'DNS', status: 'dns' },
+        { attemptNum: 3, valStr: 'DNS', status: 'dns' }
+      ]
+    }));
   };
 
   const handleAttemptChange = (athleteId, attemptIdx, rawValue) => {
@@ -196,6 +258,9 @@ export default function FieldJudgeView({
           } else if (att.status === 'pass') {
             value = null;
             status = 'pass';
+          } else if (att.status === 'dns') {
+            value = null;
+            status = 'dns';
           }
 
           return {
@@ -220,14 +285,16 @@ export default function FieldJudgeView({
       })
       .filter(Boolean);
 
-    // Conservar intactas las marcas de la otra rama (Varonil / Femenil)
+    // Conservar intactas las marcas de la otra rama / categoría
     const eligibleIds = new Set(eligibleAthletes.map(a => a.id));
     const otherGenderEntries = currentFieldEntries.filter(e => !eligibleIds.has(e.athleteId));
 
     onSaveFieldResult(activeEvent.id, [...otherGenderEntries, ...updatedCurrentGenderEntries], {
-      gender: selectedGender
+      gender: selectedGender,
+      category: isByGrades ? selectedCategory : null
     });
-    alert('¡Marcas de los 3 intentos guardadas y sincronizadas con la Mesa de Control!');
+    setLocalAttempts({});
+    toast.success('Marcas de los 3 intentos guardadas y sincronizadas con la Mesa de Control.');
   };
 
   const liveRankings = useMemo(() => {
@@ -320,6 +387,8 @@ export default function FieldJudgeView({
           <div className="flex bg-slate-100 p-1 rounded-xl self-start sm:self-auto">
             <button
               onClick={() => {
+                if (selectedGender === 'M') return;
+                if (!confirmDiscardDraft()) return;
                 setSelectedGender('M');
                 setLocalAttempts({});
               }}
@@ -331,6 +400,8 @@ export default function FieldJudgeView({
             </button>
             <button
               onClick={() => {
+                if (selectedGender === 'F') return;
+                if (!confirmDiscardDraft()) return;
                 setSelectedGender('F');
                 setLocalAttempts({});
               }}
@@ -343,6 +414,43 @@ export default function FieldJudgeView({
           </div>
         </div>
 
+        {/* Selector de Categoría por Grados (Solo si el torneo opera en modalidad by_grades) */}
+        {isByGrades && (
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Categoría:</span>
+            <div className="flex bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedCategory === 'infantil_menor') return;
+                  if (!confirmDiscardDraft()) return;
+                  setSelectedCategory('infantil_menor');
+                  setLocalAttempts({});
+                }}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  selectedCategory === 'infantil_menor' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Infantil Menor 3°-4°
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedCategory === 'infantil_mayor') return;
+                  if (!confirmDiscardDraft()) return;
+                  setSelectedCategory('infantil_mayor');
+                  setLocalAttempts({});
+                }}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  selectedCategory === 'infantil_mayor' ? 'bg-white text-emerald-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Infantil Mayor 5°-6°
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Las 4 Pruebas de Campo en Pastel Mint */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
           {fieldEvents.map(ev => {
@@ -351,6 +459,8 @@ export default function FieldJudgeView({
               <button
                 key={ev.id}
                 onClick={() => {
+                  if (selectedEventId === ev.id) return;
+                  if (!confirmDiscardDraft()) return;
                   setSelectedEventId(ev.id);
                   setLocalAttempts({});
                 }}
@@ -367,12 +477,39 @@ export default function FieldJudgeView({
         </div>
       </div>
 
+      {/* Barra fija de cambios sin guardar */}
+      {isAdmin && hasUnsavedChanges && (
+        <div className="sticky top-16 z-20 bg-amber-50/95 backdrop-blur-xs border border-amber-300 text-amber-950 px-4 py-2.5 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 text-xs font-bold">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Tienes intentos sin guardar en {Object.keys(localAttempts).length} competidor(es).</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLocalAttempts({})}
+              className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-semibold transition-colors"
+            >
+              Descartar
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAllMarks}
+              className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-colors"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Guardar ahora</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Barra de Acciones */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-xs">
         <div className="flex items-center space-x-2 text-xs text-slate-600">
           <Info className="w-4 h-4 text-emerald-600 flex-shrink-0" />
           <span>
-            Botones rápidos: <strong>NULO</strong> (X) | <strong>PASA</strong> (-). El sistema descarta nulos y clasifica por la mejor distancia.
+            Botones rápidos: <strong>NULO</strong> (X) | <strong>PASA</strong> (-) | <strong>DNS</strong> (No se presentó). Presiona <strong>Enter</strong> para saltar al siguiente intento.
           </span>
         </div>
 
@@ -396,7 +533,10 @@ export default function FieldJudgeView({
                 bestMark: rankedMatch?.bestMark ?? 0
               };
             });
-            const genderLabel = selectedGender === 'F' ? 'Femenil' : 'Varonil';
+            const catSuffix = isByGrades
+              ? (selectedCategory === 'infantil_menor' ? ' • Infantil Menor' : ' • Infantil Mayor')
+              : '';
+            const genderLabel = `${selectedGender === 'F' ? 'Femenil' : 'Varonil'}${catSuffix}`;
             generateOfficialFieldSheetPDF(activeEvent, eligibleAthletes, tournament, mergedEntriesForPDF, liveRankings, genderLabel);
           }}
           className="px-3 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition-colors self-end sm:self-auto"
@@ -424,74 +564,120 @@ export default function FieldJudgeView({
             </span>
           </div>
 
-          {/* Buscador de Competidores de Campo */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Buscar competidor por nombre, número de dorsal o escuela..."
-              className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:bg-white transition-all"
-            />
-            {searchTerm && (
-              <button
-                type="button"
-                onClick={() => setSearchTerm('')}
-                className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 p-0.5"
-                title="Limpiar búsqueda"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
+          {/* Buscador y Filtros de Estado */}
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Buscar competidor por nombre, número de dorsal o escuela..."
+                className="w-full pl-9 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:bg-white transition-all"
+              />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 p-0.5"
+                  title="Limpiar búsqueda"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex bg-slate-100 p-1 rounded-xl shrink-0 self-start sm:self-auto">
+              {[
+                { key: 'all', label: 'Todos' },
+                { key: 'pending', label: 'Pendientes' },
+                { key: 'recorded', label: 'Con Marca' }
+              ].map(f => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setStatusFilter(f.key)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+                    statusFilter === f.key
+                      ? 'bg-white text-emerald-700 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {displayedAthletes.length === 0 ? (
             <div className="text-center py-10 text-slate-400 text-xs italic bg-slate-50/50 rounded-xl border border-dashed border-slate-200">
               {searchTerm ? (
                 <span>No se encontraron competidores que coincidan con &ldquo;<strong>{searchTerm}</strong>&rdquo;.</span>
+              ) : statusFilter !== 'all' ? (
+                <span>No hay competidores en el filtro &ldquo;{statusFilter === 'pending' ? 'Pendientes' : 'Con Marca'}&rdquo;.</span>
               ) : (
                 <span>No hay atletas registrados en {activeEvent.name} para esta rama.</span>
               )}
             </div>
           ) : (
             <div className="space-y-3">
-              {displayedAthletes.map((athlete) => {
+              {paginatedAthletes.map((athlete) => {
                 const athleteAttempts = getAthleteAttempts(athlete.id);
                 const parsedForDisplay = athleteAttempts.map(a => ({
                   value: a.status === 'valid' ? parseFieldDistance(a.valStr) : null,
                   status: a.status
                 }));
                 const technicalEval = evaluateFieldAttempts(parsedForDisplay);
+                const isAllDns = athleteAttempts.every(a => a.status === 'dns') || technicalEval.isDns;
 
                 return (
                   <div
                     key={athlete.id}
-                    className="p-3.5 bg-slate-50/70 rounded-xl border border-slate-200/80 hover:bg-white hover:border-slate-300 transition-all space-y-2.5"
+                    className={`p-3.5 rounded-xl border hover:bg-white hover:border-slate-300 transition-all space-y-2.5 ${
+                      isAllDns ? 'bg-amber-50/40 border-amber-200/80' : 'bg-slate-50/70 border-slate-200/80'
+                    }`}
                   >
                     {/* Encabezado del Competidor */}
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-2.5">
-                        <span className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-athletic text-base font-bold flex items-center justify-center">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2.5 min-w-0">
+                        <span className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 font-athletic text-base font-bold flex items-center justify-center shrink-0">
                           {athlete.orderNumber}
                         </span>
-                        <div>
-                          <div className="flex items-center space-x-1.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-sm text-slate-900">{athlete.fullName}</span>
                             <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-200 text-slate-700">
                               #{athlete.bibNumber || 'S/N'}
                             </span>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkAthleteDNS(athlete.id)}
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                                  isAllDns
+                                    ? 'bg-amber-500 text-white border-amber-600'
+                                    : 'bg-white hover:bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
+                                title="Marcar que no se presentó (DNS) en los 3 intentos"
+                              >
+                                DNS
+                              </button>
+                            )}
                           </div>
-                          <p className="text-xs text-slate-500">{athlete.schoolName}</p>
+                          <p className="text-xs text-slate-500 truncate">{athlete.schoolName}</p>
                         </div>
                       </div>
 
                       {/* Display de la MEJOR MARCA VÁLIDA */}
-                      <div className="text-right">
+                      <div className="text-right shrink-0">
                         <span className="text-[10px] text-slate-400 uppercase font-semibold block leading-none">Mejor:</span>
-                        <span className="font-athletic text-2xl font-black text-emerald-700 leading-none">
+                        <span className={`font-athletic text-2xl font-black leading-none ${
+                          isAllDns ? 'text-amber-700' : technicalEval.hasOnlyFouls ? 'text-rose-600' : 'text-emerald-700'
+                        }`}>
                           {technicalEval.hasValidMark
                             ? formatFieldDistance(technicalEval.bestMark)
+                            : isAllDns
+                            ? 'DNS'
                             : technicalEval.hasOnlyFouls
                             ? 'NULO'
                             : '--.-- m'}
@@ -505,6 +691,7 @@ export default function FieldJudgeView({
                         const att = athleteAttempts[attemptIdx];
                         const isFoul = att.status === 'foul';
                         const isPass = att.status === 'pass';
+                        const isDns = att.status === 'dns';
 
                         return (
                           <div
@@ -514,6 +701,8 @@ export default function FieldJudgeView({
                                 ? 'bg-slate-100/70 border-slate-200'
                                 : isFoul
                                 ? 'bg-rose-50/60 border-rose-200'
+                                : isDns
+                                ? 'bg-amber-50/60 border-amber-200'
                                 : isPass
                                 ? 'bg-slate-100 border-slate-200'
                                 : att.valStr
@@ -560,15 +749,35 @@ export default function FieldJudgeView({
                             <div className="relative">
                               <input
                                 type="text"
+                                data-attempt-key={`${athlete.id}-${attemptIdx}`}
                                 value={att.valStr}
                                 readOnly={!isAdmin}
                                 onChange={(e) => handleAttemptChange(athlete.id, attemptIdx, e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    const nextIdx = attemptIdx + 1;
+                                    if (nextIdx < 3) {
+                                      const nextEl = document.querySelector(`[data-attempt-key="${athlete.id}-${nextIdx}"]`);
+                                      nextEl?.focus();
+                                    } else {
+                                      const curPos = paginatedAthletes.findIndex(a => a.id === athlete.id);
+                                      const nextAth = paginatedAthletes[curPos + 1];
+                                      if (nextAth) {
+                                        const nextEl = document.querySelector(`[data-attempt-key="${nextAth.id}-0"]`);
+                                        nextEl?.focus();
+                                      }
+                                    }
+                                  }
+                                }}
                                 placeholder="0.00"
                                 className={`w-full border text-center font-athletic text-2xl font-bold rounded-lg py-1 px-2 focus:ring-2 focus:ring-emerald-400 outline-none transition-all ${
                                   !isAdmin
                                     ? 'bg-slate-100/90 border-slate-200 text-slate-700 cursor-not-allowed'
                                     : isFoul
                                     ? 'bg-white border-rose-300 text-rose-600 font-bold'
+                                    : isDns
+                                    ? 'bg-white border-amber-300 text-amber-700 font-bold'
                                     : isPass
                                     ? 'bg-white border-slate-300 text-slate-400 font-bold'
                                     : 'bg-white border-slate-200 text-slate-900'
@@ -583,6 +792,46 @@ export default function FieldJudgeView({
                   </div>
                 );
               })}
+
+              {/* Controles de paginación */}
+              {displayedAthletes.length > FIELD_PAGE_SIZE && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                  <span className="text-slate-500">
+                    {showAllAthletes
+                      ? `Mostrando todos (${displayedAthletes.length})`
+                      : `Página ${safePage} de ${totalPages} (${paginatedAthletes.length} de ${displayedAthletes.length})`}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {!showAllAthletes && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={safePage <= 1}
+                          onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700"
+                        >
+                          Anterior
+                        </button>
+                        <button
+                          type="button"
+                          disabled={safePage >= totalPages}
+                          onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-semibold text-slate-700"
+                        >
+                          Siguiente
+                        </button>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowAllAthletes(prev => !prev)}
+                      className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold"
+                    >
+                      {showAllAthletes ? `Paginar (${FIELD_PAGE_SIZE}/pág)` : 'Ver todos'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -669,7 +918,7 @@ export default function FieldJudgeView({
 
           <div className="pt-3 border-t border-slate-100">
             <button
-              onClick={() => onOpenLiveResults(activeEvent.id, selectedGender)}
+              onClick={() => onOpenLiveResults(activeEvent.id, selectedGender, isByGrades ? selectedCategory : null)}
               className="w-full py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1 transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5 text-emerald-600" />

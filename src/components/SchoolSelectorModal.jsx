@@ -14,6 +14,7 @@ import {
   ArrowRight
 } from 'lucide-react';
 import { cleanCCT, cleanSchoolName, findExistingSchoolMatch } from '../utils/schoolNormalizer';
+import { useToast } from '../context/ToastContext';
 
 export default function SchoolSelectorModal({
   isOpen,
@@ -23,8 +24,10 @@ export default function SchoolSelectorModal({
   onSelectSchool,
   onSaveSchool
 }) {
+  const { toast } = useToast();
   const [activeTab, setActiveTab] = useState(() => (schools.length === 0 ? 'new' : 'select')); // 'select' | 'new'
   const [searchTerm, setSearchTerm] = useState('');
+  const [formError, setFormError] = useState('');
 
   // Formulario para registrar nueva escuela (todos los campos vacíos sin prellenado)
   const [newSchoolForm, setNewSchoolForm] = useState({
@@ -43,6 +46,7 @@ export default function SchoolSelectorModal({
     if (isOpen) {
       setActiveTab(schools.length === 0 ? 'new' : 'select');
       setCoachNameForSelect(currentSchool?.coachName || '');
+      setFormError('');
     }
   }, [isOpen, schools.length, currentSchool?.coachName]);
 
@@ -83,17 +87,18 @@ export default function SchoolSelectorModal({
   // Guardar nueva escuela
   const handleCreateNewSchool = (e) => {
     e.preventDefault();
+    setFormError('');
 
     if (!newSchoolForm.name.trim()) {
-      alert('Por favor ingresa el nombre de la escuela.');
+      setFormError('Por favor ingresa el nombre de la escuela.');
       return;
     }
     if (!newSchoolForm.cct.trim()) {
-      alert('Por favor ingresa la Clave de Centro de Trabajo (CCT).');
+      setFormError('Por favor ingresa la Clave de Centro de Trabajo (CCT).');
       return;
     }
     if (!newSchoolForm.coachName.trim()) {
-      alert('Por favor ingresa el nombre del profesor a cargo.');
+      setFormError('Por favor ingresa el nombre del profesor a cargo.');
       return;
     }
 
@@ -110,6 +115,7 @@ export default function SchoolSelectorModal({
       };
       onSaveSchool(merged);
       onSelectSchool(merged);
+      toast.info(`Vinculado a la escuela existente "${merged.name}".`);
       onClose();
       return;
     }
@@ -134,6 +140,7 @@ export default function SchoolSelectorModal({
       inspection: '',
       coachName: ''
     });
+    setFormError('');
     onClose();
   };
 
@@ -406,6 +413,13 @@ export default function SchoolSelectorModal({
                 />
               </div>
             </div>
+
+            {formError && (
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-semibold flex items-center space-x-1.5">
+                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
+                <span>{formError}</span>
+              </div>
+            )}
 
             <div className="flex items-center justify-end space-x-2 pt-3 border-t border-slate-100">
               <button

@@ -32,6 +32,9 @@ import {
   syncTournamentSettingsToCloud,
   purgeCloudTournamentData
 } from './services/cloudSync';
+import { useToast } from './context/ToastContext';
+
+const ADMIN_SESSION_KEY = 'atletismo_admin_session_v1';
 
 export default function App() {
   const [state, setState] = useState(() => {
@@ -55,14 +58,42 @@ export default function App() {
   const stateRef = useRef(state);
   stateRef.current = state;
 
+  const { toast } = useToast();
+
   // Pestaña inicial: Portal de Maestros (Inscripciones)
   const [activeTab, setActiveTab] = useState('registration');
   const [selectedPodiumEventId, setSelectedPodiumEventId] = useState('campo_longitud');
   const [selectedPodiumGender, setSelectedPodiumGender] = useState(null);
+  const [selectedPodiumCategory, setSelectedPodiumCategory] = useState(null);
+  const [selectedPodiumViewMode, setSelectedPodiumViewMode] = useState('podium');
 
-  // Estado de Administrador (Protege la Mesa de Control y Ajustes)
-  const [isAdmin, setIsAdmin] = useState(false);
+  // Estado de Administrador (persistido en sessionStorage durante la sesión de pestaña)
+  const [isAdmin, setIsAdmin] = useState(() => {
+    try {
+      return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(ADMIN_SESSION_KEY) === 'true';
+    } catch (_) {
+      return false;
+    }
+  });
   const [isAdminLoginOpen, setIsAdminLoginOpen] = useState(false);
+
+  // Estado de red y sincronización en vivo con Firestore
+  const [cloudStatus, setCloudStatus] = useState(() => ({
+    status: 'connecting',
+    lastSyncAt: null,
+    isBrowserOnline: typeof navigator !== 'undefined' ? navigator.onLine : true
+  }));
+
+  useEffect(() => {
+    const handleOnline = () => setCloudStatus(prev => ({ ...prev, isBrowserOnline: true }));
+    const handleOffline = () => setCloudStatus(prev => ({ ...prev, isBrowserOnline: false, status: 'offline' }));
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   // Modales
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -75,7 +106,10 @@ export default function App() {
 
   // Suscripción Nube en Vivo
   useEffect(() => {
-    if (!state.cloudSession?.enabled) return;
+    if (!state.cloudSession?.enabled) {
+      setCloudStatus(prev => ({ ...prev, status: 'offline' }));
+      return;
+    }
 
     const unsubscribe = subscribeToLiveTournament(
       state.cloudSession.roomCode,
@@ -107,6 +141,13 @@ export default function App() {
             };
           });
         }
+      },
+      (nextStatus) => {
+        setCloudStatus(prev => ({
+          ...prev,
+          ...nextStatus,
+          isBrowserOnline: typeof navigator !== 'undefined' ? navigator.onLine : prev.isBrowserOnline
+        }));
       }
     );
 
@@ -390,19 +431,30 @@ export default function App() {
   };
 
   const handleLoadDemoData = () => {
+    const preservedCloud = stateRef.current.cloudSession || {
+      enabled: true,
+      userExplicitlyChoseOffline: false,
+      roomCode: 'ATLETISMO-2026'
+    };
     const demo = {
       tournament: DEFAULT_TOURNAMENT_INFO,
       schools: DEMO_SCHOOLS,
       athletes: DEMO_ATHLETES,
       relays: [],
       results: DEMO_INITIAL_RESULTS,
-      cloudSession: { enabled: true, userExplicitlyChoseOffline: false, roomCode: 'ATLETISMO-2026' }
+      cloudSession: preservedCloud
     };
     setState(demo);
     pushStateToCloudIfOnline(demo);
+    toast.success(`Datos de demostración (12 atletas) cargados en la sala "${preservedCloud.roomCode}".`);
   };
 
   const handleLoadLargeSimulation = () => {
+    const preservedCloud = stateRef.current.cloudSession || {
+      enabled: true,
+      userExplicitlyChoseOffline: false,
+      roomCode: 'ATLETISMO-2026'
+    };
     const sim = generateLargeStressTournamentData();
     const fullSimState = {
       tournament: DEFAULT_TOURNAMENT_INFO,
@@ -410,43 +462,89 @@ export default function App() {
       athletes: sim.athletes,
       relays: [],
       results: sim.results,
-      cloudSession: { enabled: true, userExplicitlyChoseOffline: false, roomCode: 'ATLETISMO-2026' }
+      cloudSession: preservedCloud
     };
     setState(fullSimState);
     pushStateToCloudIfOnline(fullSimState);
+    toast.success(`Simulación masiva (160 atletas) cargada en la sala "${preservedCloud.roomCode}".`);
   };
 
   const handleResetToZero = async () => {
-    const currentRoom = state.cloudSession?.roomCode || 'ATLETISMO-2026';
+    const currentRoom = stateRef.current.cloudSession?.roomCode || 'ATLETISMO-2026';
 
     // 1. Limpiar estado local manteniendo la sala y la nube conectada
-    const clean = purgeAllTournamentData(state.cloudSession);
+    const clean = purgeAllTournamentData(stateRef.current.cloudSession);
     setState(clean);
 
     // 2. Vaciar de forma definitiva en Firebase para que no queden competidores residuales
     try {
       await purgeCloudTournamentData(currentRoom, clean.tournament);
-      alert('¡Torneo vaciado a cero! Se borraron todos los competidores, escuelas y marcas tanto en este equipo como en la nube de Firebase, manteniendo la sala activa.');
+      toast.success(`Torneo vaciado a cero en este equipo y en Firebase (sala "${currentRoom}").`);
     } catch (err) {
       console.warn('Detalle al sincronizar vaciado con Firebase:', err);
-      alert('¡Datos locales vaciados a cero! (Nota: Se presentó un detalle de red al sincronizar con Firebase: ' + (err.message || 'Error de conexión') + ')');
+      toast.warning(`Datos locales vaciados a cero. Detalle de red con Firebase: ${err.message || 'Error de conexión'}`);
     }
   };
 
-  const handleSelectEventForPodium = (eventId, gender = null) => {
-    setSelectedPodiumEventId(eventId);
-    setSelectedPodiumGender(gender);
+  const handleSelectEventForPodium = (eventId, gender = null, category = null, viewMode = 'podium') => {
+    if (eventId) setSelectedPodiumEventId(eventId);
+    if (gender !== undefined) setSelectedPodiumGender(gender);
+    if (category !== undefined) setSelectedPodiumCategory(category);
+    setSelectedPodiumViewMode(viewMode || 'podium');
     setActiveTab('live_results');
+  };
+
+  const handleUpdateCloudSession = (updated) => {
+    const prevRoom = (stateRef.current.cloudSession?.roomCode || '').trim().toUpperCase();
+    const nextRoom = (updated?.roomCode || 'ATLETISMO-2026').trim().toUpperCase();
+    const normalizedUpdated = { ...updated, roomCode: nextRoom };
+
+    if (prevRoom && nextRoom && prevRoom !== nextRoom) {
+      clearSavedTeacherSchool();
+      setState(prev => ({
+        ...prev,
+        schools: [],
+        athletes: [],
+        relays: [],
+        results: {},
+        activeRaceSession: null,
+        cloudSession: normalizedUpdated
+      }));
+      try {
+        window.history.replaceState(null, '', `${window.location.pathname}?room=${encodeURIComponent(nextRoom)}`);
+      } catch (_) {}
+      return;
+    }
+
+    setState(prev => ({ ...prev, cloudSession: normalizedUpdated }));
+  };
+
+  const handleUpdateLanesCount = (nextLanesCount) => {
+    const cleanLanes = Math.max(2, Math.min(8, Number(nextLanesCount) || 6));
+    const curr = stateRef.current;
+    const nextTournament = { ...curr.tournament, lanesCount: cleanLanes };
+    setState(prev => ({ ...prev, tournament: { ...prev.tournament, lanesCount: cleanLanes } }));
+    if (curr.cloudSession?.enabled) {
+      syncTournamentSettingsToCloud(curr.cloudSession.roomCode, nextTournament);
+    }
   };
 
   // Autenticación de Administrador exitosa
   const handleAdminLoginSuccess = () => {
     setIsAdmin(true);
+    try {
+      sessionStorage.setItem(ADMIN_SESSION_KEY, 'true');
+    } catch (_) {}
+    toast.success('Mesa de Control desbloqueada para esta sesión.');
     setActiveTab('control_desk');
   };
 
   const handleAdminLogout = () => {
     setIsAdmin(false);
+    try {
+      sessionStorage.removeItem(ADMIN_SESSION_KEY);
+    } catch (_) {}
+    toast.info('Sesión de Mesa de Control cerrada.');
     if (activeTab === 'control_desk' || activeTab === 'athletes_roster') {
       setActiveTab('registration');
     }
@@ -471,6 +569,7 @@ export default function App() {
         onOpenSettings={() => setIsSettingsOpen(true)}
         onOpenCloudModal={() => setIsCloudModalOpen(true)}
         cloudSession={state.cloudSession}
+        cloudStatus={cloudStatus}
         readyAwardsCount={readyAwardsCount}
         athletesCount={state.athletes.length}
       />
@@ -505,6 +604,7 @@ export default function App() {
             results={state.results}
             onSaveTrackResult={handleSaveTrackResult}
             onOpenLiveResults={handleSelectEventForPodium}
+            onUpdateLanesCount={handleUpdateLanesCount}
             isAdmin={isAdmin}
             onOpenAdminLogin={() => setIsAdminLoginOpen(true)}
             roomCode={state.cloudSession?.roomCode || 'ATLETISMO-2026'}
@@ -562,6 +662,8 @@ export default function App() {
             results={state.results}
             initialEventId={selectedPodiumEventId}
             initialGender={selectedPodiumGender}
+            initialCategory={selectedPodiumCategory}
+            initialViewMode={selectedPodiumViewMode}
           />
         )}
       </main>
@@ -599,9 +701,10 @@ export default function App() {
         isOpen={isCloudModalOpen}
         onClose={() => setIsCloudModalOpen(false)}
         cloudSession={state.cloudSession}
-        onUpdateCloudSession={(updated) => setState(prev => ({ ...prev, cloudSession: updated }))}
+        onUpdateCloudSession={handleUpdateCloudSession}
         adminPin={state.tournament?.adminPin || 'atletismo2026'}
         fullState={state}
+        cloudStatus={cloudStatus}
       />
     </div>
   );

@@ -17,6 +17,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { formatTrackTime } from '../utils/timeFormatter';
+import { useToast } from '../context/ToastContext';
 
 /**
  * Cronómetro Digital Oficial de Pista con Cero Latencia y Registro Individual (1 Corredor)
@@ -38,6 +39,7 @@ export default function DigitalStopwatchModal({
   onOpenAdminLogin,
   activeHeatName = 'Serie 1'
 }) {
+  const { toast } = useToast();
   const [isRunning, setIsRunning] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [selectedAthleteId, setSelectedAthleteId] = useState(initialAthleteId || null);
@@ -212,12 +214,12 @@ export default function DigitalStopwatchModal({
     }
 
     if (!selectedAthleteId) {
-      alert('Por favor selecciona a qué corredor pertenece este tiempo.');
+      toast.warning('Por favor selecciona a qué corredor pertenece este tiempo.');
       return;
     }
 
     if (elapsedMs === 0) {
-      alert('El cronómetro está en cero. Registra un tiempo antes de aplicar.');
+      toast.warning('El cronómetro está en cero. Registra un tiempo antes de aplicar.');
       return;
     }
 
@@ -227,14 +229,13 @@ export default function DigitalStopwatchModal({
         laneNum: selectedAthlete?.assignedLane,
         timeSeconds: finalTimeSeconds
       });
-    }
-
-    if (onApplyTimes && selectedAthlete?.assignedLane) {
+    } else if (onApplyTimes && selectedAthlete?.assignedLane) {
       onApplyTimes({
         [selectedAthlete.assignedLane]: finalTimeSeconds
       });
     }
 
+    toast.success(`Tiempo ${displayTime.readable} aplicado a ${selectedAthlete?.fullName || 'corredor'}.`);
     onClose();
   };
 

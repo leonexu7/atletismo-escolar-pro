@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { formatTrackTime } from '../utils/timeFormatter';
 import { playFalseStartSound, playStarterGunSound } from '../utils/audioStarter';
+import { useToast } from '../context/ToastContext';
 
 // Paleta de colores pastel minimalista diferenciada por carril (1 a 8)
 const LANE_PASTEL_THEMES = {
@@ -93,6 +94,7 @@ export default function MultiLaneStopwatchModal({
   allAthletes = [],
   isCloudEnabled = true
 }) {
+  const { toast } = useToast();
   const [currentLanesCount, setCurrentLanesCount] = useState(lanesCount || 6);
   const [viewMode, setViewMode] = useState('all'); // 'all' | 'single'
   const [selectedSingleLane, setSelectedSingleLane] = useState(1);
@@ -340,7 +342,7 @@ export default function MultiLaneStopwatchModal({
 
     const recordedLanes = Object.keys(laneTimes);
     if (recordedLanes.length === 0) {
-      alert('Aún no has parado ningún carril. Registra al menos un tiempo antes de guardar.');
+      toast.warning('Aún no has parado ningún carril. Registra al menos un tiempo antes de guardar.');
       return;
     }
 
@@ -362,14 +364,14 @@ export default function MultiLaneStopwatchModal({
     });
 
     if (savedAthletesCount === 0) {
-      alert('Los carriles cronometrados no tienen corredores asignados. Por favor asigna un corredor en el carril antes de guardar.');
+      toast.warning('Los carriles cronometrados no tienen corredores asignados. Asigna un corredor antes de guardar.');
       return;
     }
 
     if (onApplyTimes) {
       onApplyTimes({ splits: formattedSplits, assignments });
     }
-    alert(`¡Se guardaron y sincronizaron ${savedAthletesCount} tiempos oficiales en la Mesa de Control!`);
+    toast.success(`Se guardaron y sincronizaron ${savedAthletesCount} tiempos oficiales en la Mesa de Control.`);
     onClose();
   };
 

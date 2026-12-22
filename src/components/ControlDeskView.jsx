@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   LayoutDashboard,
   Trophy,
@@ -15,12 +15,19 @@ import {
   ChevronRight,
   Filter,
   Check,
-  Download
+  Download,
+  Medal
 } from 'lucide-react';
 import { OFFICIAL_EVENTS, isFieldEvent, isTrackEvent, isRelayEvent } from '../constants/events';
 import { computeTournamentEventStatus } from '../utils/athleticsEngine';
-import { generateAwardPresentationSheetPDF } from '../utils/pdfGenerator';
+import { computeSchoolMedalTable } from '../utils/medalTable';
+import {
+  generateAwardPresentationSheetPDF,
+  generateSchoolMedalTablePDF,
+  generateCompleteTournamentReportPDF
+} from '../utils/pdfGenerator';
 import { evaluateFieldAttempts, rankFieldEventCompetitors, rankTrackEventRunners } from '../utils/tieBreaker';
+import { useToast } from '../context/ToastContext';
 
 export default function ControlDeskView({
   tournament,
@@ -32,7 +39,12 @@ export default function ControlDeskView({
   onMarkEventAwarded,
   onReturnToRegistration
 }) {
+  const { toast } = useToast();
   const [filterType, setFilterType] = useState('all'); // all | pista | relevos | campo
+
+  const medalTable = useMemo(() => {
+    return computeSchoolMedalTable({ athletes, schools, relays, results, tournament });
+  }, [athletes, schools, relays, results, tournament]);
 
   const eventStatusList = computeTournamentEventStatus(OFFICIAL_EVENTS, {
     results,
@@ -124,7 +136,7 @@ export default function ControlDeskView({
     const ranked = getRankedForEvent(ev, gender);
 
     if (!ranked || ranked.length === 0) {
-      alert('Aún no hay competidores registrados en esta categoría.');
+      toast.warning('Aún no hay competidores registrados en esta categoría.');
       return;
     }
 
@@ -139,6 +151,16 @@ export default function ControlDeskView({
     generateAwardPresentationSheetPDF(ranked, ev, tournament, genderLabel);
   };
 
+  const handleDownloadFullReport = () => {
+    generateCompleteTournamentReportPDF({ tournament, schools, athletes, relays, results });
+    toast.success('Memoria Técnica Completa en PDF descargada.');
+  };
+
+  const handleDownloadMedalTable = () => {
+    generateSchoolMedalTablePDF(medalTable, tournament);
+    toast.success('Medallero General en PDF descargado.');
+  };
+
   const filteredEvents = eventStatusList.filter(item => {
     if (filterType === 'pista') return isTrackEvent(item.event.id) && !item.isRelay;
     if (filterType === 'relevos') return item.isRelay;
@@ -149,7 +171,7 @@ export default function ControlDeskView({
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 space-y-5">
       {/* Barra Superior de Navegación Rápida */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         {onReturnToRegistration && (
           <button
             onClick={onReturnToRegistration}
@@ -160,9 +182,27 @@ export default function ControlDeskView({
           </button>
         )}
 
-        <div className="flex items-center space-x-1.5 text-xs text-slate-500 ml-auto">
-          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span className="font-medium">Mesa de Control Activa</span>
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <button
+            type="button"
+            onClick={handleDownloadMedalTable}
+            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold shadow-2xs transition-all"
+          >
+            <Medal className="w-3.5 h-3.5 text-amber-600" />
+            <span>Medallero PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadFullReport}
+            className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold shadow-2xs transition-all"
+          >
+            <FileText className="w-3.5 h-3.5 text-amber-400" />
+            <span>Memoria Técnica Completa (PDF)</span>
+          </button>
+          <div className="hidden sm:flex items-center space-x-1.5 text-xs text-slate-500 pl-1">
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+            <span className="font-medium">Activa</span>
+          </div>
         </div>
       </div>
 
@@ -234,6 +274,54 @@ export default function ControlDeskView({
             </span>
           </div>
         </div>
+
+        {/* Top Escuelas — Medallero en Vivo */}
+        {medalTable.length > 0 && (
+          <div className="mt-4 pt-4 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-800">
+                <Medal className="w-4 h-4 text-amber-500" />
+                <span>Top Escuelas — Medallero en Vivo</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onSelectEventForPodium && onSelectEventForPodium(null, undefined, undefined, 'medals')}
+                className="text-xs font-bold text-rose-600 hover:text-rose-700 inline-flex items-center space-x-0.5"
+              >
+                <span>Ver Medallero completo</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {medalTable.slice(0, 3).map((sch, idx) => (
+                <div
+                  key={sch.schoolId}
+                  className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                    idx === 0 && sch.totalMedals > 0
+                      ? 'bg-amber-50/70 border-amber-200'
+                      : 'bg-slate-50/80 border-slate-200/80'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2 min-w-0">
+                    <span className={`w-6 h-6 rounded-lg font-black text-[11px] flex items-center justify-center shrink-0 ${
+                      idx === 0 && sch.totalMedals > 0 ? 'bg-amber-400 text-amber-950' :
+                      idx === 1 && sch.totalMedals > 0 ? 'bg-slate-300 text-slate-900' :
+                      idx === 2 && sch.totalMedals > 0 ? 'bg-amber-700 text-white' : 'bg-slate-200 text-slate-600'
+                    }`}>
+                      {sch.rank}º
+                    </span>
+                    <span className="font-bold text-slate-900 truncate">{sch.shortName || sch.schoolName}</span>
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px] font-bold shrink-0">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900">O:{sch.gold}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-800">P:{sch.silver}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-orange-100 text-amber-900">B:{sch.bronze}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Filtros Pastel de Pruebas */}

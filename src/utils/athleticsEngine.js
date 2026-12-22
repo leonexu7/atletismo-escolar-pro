@@ -9,6 +9,28 @@ import { OFFICIAL_EVENTS, isFieldEvent, isTrackEvent, isRelayEvent } from '../co
 import { evaluateFieldAttempts, rankFieldEventCompetitors, rankTrackEventRunners } from './tieBreaker.js';
 
 /**
+ * Resuelve la categoría escolar de un atleta para la modalidad 'by_grades'
+ */
+export function getAthleteCategory(athlete) {
+  const gradeStr = String(athlete?.schoolGrade || '').trim();
+  if (athlete?.categoryId === 'infantil_menor') return 'infantil_menor';
+  if (gradeStr === '1' || gradeStr === '2' || gradeStr === '3' || gradeStr === '4') {
+    return 'infantil_menor';
+  }
+  return 'infantil_mayor';
+}
+
+/**
+ * Filtra atletas por categoría escolar únicamente cuando categoryGroupingMode === 'by_grades'
+ */
+export function filterAthletesByCategory(athletesList = [], categoryGroupingMode = 'unified', selectedCategory = 'infantil_mayor') {
+  if (!Array.isArray(athletesList)) return [];
+  if (categoryGroupingMode !== 'by_grades') return athletesList;
+  if (!selectedCategory || selectedCategory === 'ALL') return athletesList;
+  return athletesList.filter(ath => getAthleteCategory(ath) === selectedCategory);
+}
+
+/**
  * Distribuye corredores en series (heats) y asigna carriles (1 a 8)
  * aplicando algoritmo de dispersión para evitar que corredores de la misma
  * escuela queden en la misma serie siempre que sea matemáticamente posible.

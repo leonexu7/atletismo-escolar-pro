@@ -22,9 +22,10 @@ import {
 } from 'lucide-react';
 import { OFFICIAL_EVENTS, isTrackEvent, isRelayEvent } from '../constants/events';
 import { formatTrackTime, parseTrackTime } from '../utils/timeFormatter';
-import { generateTrackHeats } from '../utils/athleticsEngine';
+import { generateTrackHeats, filterAthletesByCategory } from '../utils/athleticsEngine';
 import { rankTrackEventRunners } from '../utils/tieBreaker';
 import { generateOfficialTrackSheetPDF } from '../utils/pdfGenerator';
+import { useToast } from '../context/ToastContext';
 import DigitalStopwatchModal from './DigitalStopwatchModal';
 import StarterConsoleModal from './StarterConsoleModal';
 import MultiLaneStopwatchModal from './MultiLaneStopwatchModal';
@@ -37,16 +38,20 @@ export default function TrackJudgeView({
   results = {},
   onSaveTrackResult,
   onOpenLiveResults,
+  onUpdateLanesCount,
   isAdmin = false,
   onOpenAdminLogin,
   roomCode = 'ATLETISMO-2026',
   activeRaceSession = null,
   isCloudEnabled = true
 }) {
+  const { toast } = useToast();
   const trackEvents = OFFICIAL_EVENTS.filter(e => isTrackEvent(e.id));
+  const isByGrades = tournament?.categoryGroupingMode === 'by_grades';
 
   const [selectedEventId, setSelectedEventId] = useState('pista_75m');
   const [selectedGender, setSelectedGender] = useState('M');
+  const [selectedCategory, setSelectedCategory] = useState('infantil_mayor');
   const [selectedHeatIndex, setSelectedHeatIndex] = useState(0);
   const [isStopwatchOpen, setIsStopwatchOpen] = useState(false);
   const [isStarterOpen, setIsStarterOpen] = useState(false);
@@ -54,6 +59,18 @@ export default function TrackJudgeView({
   const [currentLanesCount, setCurrentLanesCount] = useState(tournament?.lanesCount || 6);
   const [stopwatchTargetAthleteId, setStopwatchTargetAthleteId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
+
+  useEffect(() => {
+    if (tournament?.lanesCount && Number(tournament.lanesCount) >= 2 && Number(tournament.lanesCount) <= 8) {
+      setCurrentLanesCount(Number(tournament.lanesCount));
+    }
+  }, [tournament?.lanesCount]);
+
+  const handleLanesChange = (nextCount) => {
+    const valid = Math.max(2, Math.min(8, Number(nextCount) || 6));
+    setCurrentLanesCount(valid);
+    if (onUpdateLanesCount) onUpdateLanesCount(valid);
+  };
 
   // Aviso temporal de Sesión Activa de Mesa de Control (Auto-ocultado a los 10 segundos)
   const [showAdminBanner, setShowAdminBanner] = useState(() => {
@@ -116,8 +133,7 @@ export default function TrackJudgeView({
 
   useEffect(() => {
     setSelectedHeatIndex(0);
-    setLocalTimes({});
-  }, [selectedEventId, currentGender]);
+  }, [selectedEventId, currentGender, selectedCategory]);
 
   const eligibleAthletes = useMemo(() => {
     if (isRelay) {
@@ -145,11 +161,13 @@ export default function TrackJudgeView({
         });
     }
 
-    return athletes.filter(a => {
+    const byEventAndGender = athletes.filter(a => {
       const matchEvent = (a.eventIds || []).includes(activeEvent.id);
       const matchGender = activeEvent.id.includes('mixto') ? true : a.gender === currentGender;
       return matchEvent && matchGender;
-    }).map(a => {
+    });
+    const byCat = filterAthletesByCategory(byEventAndGender, tournament?.categoryGroupingMode, selectedCategory);
+    return byCat.map(a => {
       const school = schools.find(s => s.id === a.schoolId);
       return {
         ...a,
@@ -157,7 +175,7 @@ export default function TrackJudgeView({
         schoolShort: school?.shortName || 'Escuela'
       };
     });
-  }, [athletes, relays, schools, activeEvent.id, currentGender, isRelay]);
+  }, [athletes, relays, schools, activeEvent.id, currentGender, isRelay, tournament?.categoryGroupingMode, selectedCategory]);
 
   const heats = useMemo(() => {
     return generateTrackHeats(eligibleAthletes, currentLanesCount || tournament?.lanesCount || 6);
@@ -206,6 +224,22 @@ export default function TrackJudgeView({
   const currentTrackEntries = eventResults.trackEntries || [];
 
   const [localTimes, setLocalTimes] = useState({});
+  const hasUnsavedChanges = Object.keys(localTimes).length > 0;
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    const handleBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasUnsavedChanges]);
+
+  const confirmDiscardDraft = () => {
+    if (!hasUnsavedChanges) return true;
+    return window.confirm('Tienes tiempos en borrador sin guardar. ¿Deseas descartar los cambios?');
+  };
 
   const getRunnerTime = (athleteId) => {
     if (localTimes[athleteId] !== undefined) return localTimes[athleteId] ?? '';
@@ -299,8 +333,12 @@ export default function TrackJudgeView({
       }
     });
 
-    onSaveTrackResult(activeEvent.id, updatedEntries, { gender: currentGender });
-    alert('¡Tiempos guardados y sincronizados con la Mesa de Control!');
+    onSaveTrackResult(activeEvent.id, updatedEntries, {
+      gender: currentGender,
+      category: isByGrades && !isRelay ? selectedCategory : null
+    });
+    setLocalTimes({});
+    toast.success('Tiempos guardados y sincronizados con la Mesa de Control.');
   };
 
   const handleApplySingleStopwatchTime = ({ athleteId, timeSeconds }) => {
@@ -514,7 +552,12 @@ export default function TrackJudgeView({
           {!activeEvent.id.includes('mixto') && !activeEvent.id.includes('relevo') && (
             <div className="flex bg-slate-100 p-1 rounded-xl self-start sm:self-auto">
               <button
-                onClick={() => setSelectedGender('M')}
+                onClick={() => {
+                  if (selectedGender === 'M') return;
+                  if (!confirmDiscardDraft()) return;
+                  setSelectedGender('M');
+                  setLocalTimes({});
+                }}
                 className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                   selectedGender === 'M' ? 'bg-white text-sky-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -522,7 +565,12 @@ export default function TrackJudgeView({
                 Varonil
               </button>
               <button
-                onClick={() => setSelectedGender('F')}
+                onClick={() => {
+                  if (selectedGender === 'F') return;
+                  if (!confirmDiscardDraft()) return;
+                  setSelectedGender('F');
+                  setLocalTimes({});
+                }}
                 className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
                   selectedGender === 'F' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
                 }`}
@@ -533,6 +581,43 @@ export default function TrackJudgeView({
           )}
         </div>
 
+        {/* Selector de Categoría por Grados */}
+        {isByGrades && !isRelay && (
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">Categoría:</span>
+            <div className="flex bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedCategory === 'infantil_menor') return;
+                  if (!confirmDiscardDraft()) return;
+                  setSelectedCategory('infantil_menor');
+                  setLocalTimes({});
+                }}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  selectedCategory === 'infantil_menor' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Infantil Menor 3°-4°
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedCategory === 'infantil_mayor') return;
+                  if (!confirmDiscardDraft()) return;
+                  setSelectedCategory('infantil_mayor');
+                  setLocalTimes({});
+                }}
+                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
+                  selectedCategory === 'infantil_mayor' ? 'bg-white text-rose-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Infantil Mayor 5°-6°
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Botones de Pruebas en Colores Pastel */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
           {trackEvents.map(ev => {
@@ -541,6 +626,8 @@ export default function TrackJudgeView({
               <button
                 key={ev.id}
                 onClick={() => {
+                  if (selectedEventId === ev.id) return;
+                  if (!confirmDiscardDraft()) return;
                   setSelectedEventId(ev.id);
                   setSelectedHeatIndex(0);
                   setLocalTimes({});
@@ -561,6 +648,33 @@ export default function TrackJudgeView({
           })}
         </div>
       </div>
+
+      {/* Barra fija de cambios sin guardar */}
+      {isAdmin && hasUnsavedChanges && (
+        <div className="sticky top-16 z-20 bg-amber-50/95 backdrop-blur-xs border border-amber-300 text-amber-950 px-4 py-2.5 rounded-2xl shadow-sm flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 text-xs font-bold">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Tienes tiempos sin guardar en {Object.keys(localTimes).length} competidor(es).</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLocalTimes({})}
+              className="px-2.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-200 rounded-xl text-xs font-semibold transition-colors"
+            >
+              Descartar
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveHeat}
+              className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-colors"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Guardar ahora</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Buscador de Competidores en Pista */}
       <div className="bg-white border border-slate-200/90 rounded-2xl p-3 sm:p-4 shadow-2xs flex flex-col sm:flex-row items-center gap-3">
@@ -615,26 +729,54 @@ export default function TrackJudgeView({
       {/* Selector de Serie y Acciones */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white border border-slate-200/90 rounded-2xl p-3.5 shadow-xs">
         <div className="flex flex-wrap items-center gap-1.5 flex-1">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider shrink-0 mr-1">Series ({currentLanesCount} carriles):</span>
+          <div className="flex items-center gap-1.5 mr-1.5 shrink-0">
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Series</span>
+            <label className="flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-1 rounded-lg border border-slate-200">
+              <span>Carriles:</span>
+              <select
+                value={currentLanesCount}
+                onChange={(e) => handleLanesChange(Number(e.target.value))}
+                disabled={!isAdmin}
+                aria-label="Cantidad de carriles por serie"
+                className="bg-transparent font-bold text-slate-900 outline-none cursor-pointer disabled:cursor-not-allowed"
+              >
+                {[2, 3, 4, 5, 6, 7, 8].map(n => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+          </div>
           {heats.length === 0 ? (
             <span className="text-xs text-slate-400 italic">
               {isRelay ? 'Sin equipos de relevo inscritos' : 'Sin corredores inscritos'}
             </span>
           ) : (
-            heats.map((heat, idx) => (
-              <button
-                key={heat.heatNumber}
-                onClick={() => setSelectedHeatIndex(idx)}
-                title={heat.name}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
-                  safeHeatIndex === idx
-                    ? 'bg-rose-500 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-              >
-                {heats.length > 4 ? `Serie ${heat.heatNumber}` : heat.name}
-              </button>
-            ))
+            heats.map((heat, idx) => {
+              const totalInHeat = (heat.lanes || []).length;
+              const recordedInHeat = (heat.lanes || []).filter(laneAth => {
+                const rec = currentTrackEntries.find(e => e.athleteId === laneAth.id);
+                if (!rec) return false;
+                const st = (rec.status || '').toLowerCase();
+                return (st === 'valid' && rec.timeSeconds > 0) || st === 'dns' || st === 'dq' || st === 'dnf';
+              }).length;
+              const isHeatComplete = totalInHeat > 0 && recordedInHeat === totalInHeat;
+              return (
+                <button
+                  key={heat.heatNumber}
+                  onClick={() => setSelectedHeatIndex(idx)}
+                  title={`${heat.name} (${recordedInHeat}/${totalInHeat} capturados)`}
+                  className={`px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all border ${
+                    safeHeatIndex === idx
+                      ? 'bg-rose-500 border-rose-600 text-white shadow-xs'
+                      : isHeatComplete
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800 hover:bg-emerald-100'
+                      : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
+                  }`}
+                >
+                  {`Serie ${heat.heatNumber} (${recordedInHeat}/${totalInHeat}${isHeatComplete ? ' ✓' : ''})`}
+                </button>
+              );
+            })
           )}
         </div>
 
@@ -673,7 +815,10 @@ export default function TrackJudgeView({
                   statusReason: rec?.statusReason || ''
                 };
               });
-              const genderLabel = currentGender === 'MIXED' ? 'Combinado Mixto' : currentGender === 'F' ? 'Femenil' : 'Varonil';
+              const catSuffix = isByGrades && !isRelay
+                ? (selectedCategory === 'infantil_menor' ? ' • Infantil Menor' : ' • Infantil Mayor')
+                : '';
+              const genderLabel = `${currentGender === 'MIXED' ? 'Combinado Mixto' : currentGender === 'F' ? 'Femenil' : 'Varonil'}${catSuffix}`;
 
               generateOfficialTrackSheetPDF(activeEvent, heats, tournament, liveHeatEntries, liveRankings, genderLabel);
             }}
@@ -918,7 +1063,7 @@ export default function TrackJudgeView({
 
           <div className="pt-3 border-t border-slate-100">
             <button
-              onClick={() => onOpenLiveResults(activeEvent.id, currentGender)}
+              onClick={() => onOpenLiveResults(activeEvent.id, currentGender, isByGrades && !isRelay ? selectedCategory : null)}
               className="w-full py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1 transition-colors"
             >
               <Sparkles className="w-3.5 h-3.5 text-amber-500" />
@@ -953,7 +1098,7 @@ export default function TrackJudgeView({
         selectedHeatIndex={safeHeatIndex}
         onSelectHeatIndex={setSelectedHeatIndex}
         lanesCount={currentLanesCount}
-        onUpdateLanesCount={setCurrentLanesCount}
+        onUpdateLanesCount={handleLanesChange}
         roomCode={roomCode}
         activeRaceSession={activeRaceSession}
       />
@@ -967,7 +1112,7 @@ export default function TrackJudgeView({
         selectedHeatIndex={safeHeatIndex}
         onSelectHeatIndex={setSelectedHeatIndex}
         lanesCount={currentLanesCount}
-        onUpdateLanesCount={setCurrentLanesCount}
+        onUpdateLanesCount={handleLanesChange}
         onApplyTimes={handleApplyMultiLaneTimes}
         isAdmin={isAdmin}
         onOpenAdminLogin={onOpenAdminLogin}

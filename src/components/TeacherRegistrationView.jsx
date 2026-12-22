@@ -31,10 +31,20 @@ import { SCHOOL_CATEGORIES, PARTICIPATION_LIMITS } from '../constants/categories
 import { downloadExcelRegistrationTemplate, parseExcelAthletesFile } from '../utils/excelHandler';
 import { calculateAge, isRegistrationDeadlineExpired, formatDeadlineFriendly } from '../utils/timeFormatter';
 import { SAVED_SCHOOL_ID_KEY, SAVED_SCHOOL_INFO_KEY } from '../utils/storage';
+import { useToast } from '../context/ToastContext';
 import RelayBuilderModal from './RelayBuilderModal';
 import SchoolSelectorModal from './SchoolSelectorModal';
 
 const TEACHER_PAGE_SIZE = 30;
+
+function normalizePersonName(name = '') {
+  return String(name)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export default function TeacherRegistrationView({
   tournament,
@@ -52,7 +62,9 @@ export default function TeacherRegistrationView({
   onOpenAdminLogin,
   onOpenControlDesk
 }) {
+  const { toast } = useToast();
   const [isSchoolModalOpen, setIsSchoolModalOpen] = useState(false);
+  const [allowDuplicateName, setAllowDuplicateName] = useState(false);
 
   // Datos de la Escuela del Maestro (prioriza SAVED_SCHOOL_ID_KEY para evitar corrupción multi-pestaña)
   const [schoolInfo, setSchoolInfo] = useState(() => {
@@ -228,6 +240,13 @@ export default function TeacherRegistrationView({
       return;
     }
 
+    const candidateNormName = normalizePersonName(athleteForm.fullName);
+    const duplicateInSchool = schoolAthletes.find(a => normalizePersonName(a.fullName) === candidateNormName);
+    if (duplicateInSchool && !allowDuplicateName) {
+      setFormError(`Ya existe un alumno llamado "${duplicateInSchool.fullName}" (#${duplicateInSchool.bibNumber || 'S/N'}) en tu escuela. Marca "Permitir registro duplicado" si son homónimos.`);
+      return;
+    }
+
     if (athleteForm.eventIds.length === 0) {
       setFormError('Selecciona al menos una prueba para el alumno.');
       return;
@@ -269,6 +288,8 @@ export default function TeacherRegistrationView({
     };
 
     onRegisterAthlete(newAthlete);
+    setAllowDuplicateName(false);
+    toast.success(`${newAthlete.fullName} (#${assignedBib}) inscrito en ${newAthlete.eventIds.length} prueba(s).`);
     setSuccessNotice(`¡${newAthlete.fullName} (#${assignedBib}) inscrito correctamente en ${newAthlete.eventIds.length} prueba(s)!`);
     setTimeout(() => setSuccessNotice(''), 4000);
 
@@ -340,14 +361,13 @@ export default function TeacherRegistrationView({
 
   const handleDeleteCoachAthlete = (ath) => {
     if (isLockedForTeacher) {
-      alert(`El período de inscripciones cerró el ${formatDeadlineFriendly(tournament.registrationDeadline)}. No es posible dar de baja a alumnos.`);
+      toast.warning(`El período de inscripciones cerró el ${formatDeadlineFriendly(tournament.registrationDeadline)}. No es posible dar de baja a alumnos.`);
       return;
     }
 
     if (window.confirm(`¿Dar de baja a ${ath.fullName} de la cédula de tu escuela?`)) {
       onDeleteAthlete(ath.id);
-      setSuccessNotice(`Alumno dado de baja.`);
-      setTimeout(() => setSuccessNotice(''), 3000);
+      toast.info(`Alumno "${ath.fullName}" dado de baja.`);
     }
   };
 
@@ -357,23 +377,26 @@ export default function TeacherRegistrationView({
     if (!file) return;
 
     if (!schoolInfo) {
-      alert('Primero debes registrar o seleccionar tu escuela antes de subir un archivo Excel.');
+      toast.warning('Primero debes registrar o seleccionar tu escuela antes de subir un archivo Excel.');
       if (fileInputRef.current) fileInputRef.current.value = '';
       setIsSchoolModalOpen(true);
       return;
     }
 
     if (isLockedForTeacher) {
-      alert(`El período de inscripciones cerró el ${formatDeadlineFriendly(tournament.registrationDeadline)}. No es posible subir archivos de alumnos.`);
+      toast.warning(`El período de inscripciones cerró el ${formatDeadlineFriendly(tournament.registrationDeadline)}. No es posible subir archivos de alumnos.`);
       if (fileInputRef.current) fileInputRef.current.value = '';
       return;
     }
 
     setExcelLoading(true);
     try {
-      const parsedList = await parseExcelAthletesFile(file, tournament?.categoryGroupingMode);
+      const parsed = await parseExcelAthletesFile(file, tournament?.categoryGroupingMode);
+      const parsedList = Array.isArray(parsed) ? parsed : (parsed?.athletes || []);
+      const warnings = Array.isArray(parsed?.warnings) ? parsed.warnings : [];
+
       if (parsedList.length === 0) {
-        alert('No se detectaron alumnos válidos en la hoja Atletas.');
+        toast.error('No se detectaron alumnos válidos en la hoja Atletas.');
         return;
       }
 
@@ -402,10 +425,16 @@ export default function TeacherRegistrationView({
       });
 
       onRegisterBatchAthletes(formatted);
+      toast.success(`Se inscribieron ${formatted.length} alumnos desde el archivo Excel.`);
       setSuccessNotice(`¡Se inscribieron ${formatted.length} alumnos desde el archivo Excel!`);
       setTimeout(() => setSuccessNotice(''), 4500);
+      if (warnings.length > 0) {
+        const preview = warnings.slice(0, 3).join('\n');
+        const extra = warnings.length > 3 ? `\n... (+${warnings.length - 3} avisos más)` : '';
+        toast.warning(`Avisos al importar Excel (${warnings.length}):\n${preview}${extra}`, 7500);
+      }
     } catch (err) {
-      alert(`Error al procesar archivo Excel: ${err.message}`);
+      toast.error(`Error al procesar archivo Excel: ${err.message}`);
     } finally {
       setExcelLoading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -415,12 +444,12 @@ export default function TeacherRegistrationView({
   // Compartir Cédula por WhatsApp (UTF-8 limpio sin emojis ZWJ que se corrompan al redirigir)
   const handleSendWhatsAppRoster = async () => {
     if (!schoolInfo) {
-      alert('Primero debes registrar o seleccionar tu escuela.');
+      toast.warning('Primero debes registrar o seleccionar tu escuela.');
       setIsSchoolModalOpen(true);
       return;
     }
     if (schoolAthletes.length === 0) {
-      alert('Aún no tienes alumnos registrados para generar el reporte de WhatsApp.');
+      toast.info('Aún no tienes alumnos registrados para generar el reporte de WhatsApp.');
       return;
     }
 
@@ -587,20 +616,20 @@ export default function TeacherRegistrationView({
           ? 'bg-white border border-slate-200/90 shadow-xs'
           : 'bg-slate-50/60 border-2 border-dashed border-slate-300 shadow-2xs'
       }`}>
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div className="flex items-start sm:items-center space-x-3.5">
-            <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center flex-shrink-0 shadow-2xs ${
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+          <div className="flex items-start gap-3 sm:gap-3.5 min-w-0">
+            <div className={`w-11 h-11 sm:w-12 sm:h-12 rounded-2xl border flex items-center justify-center shrink-0 shadow-2xs ${
               schoolInfo
                 ? 'bg-rose-50 border-rose-200 text-rose-600'
                 : 'bg-slate-100 border-slate-200 text-slate-400'
             }`}>
-              <School className="w-6 h-6" />
+              <School className="w-5 h-5 sm:w-6 sm:h-6" />
             </div>
 
             {schoolInfo ? (
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] uppercase font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                  <span className="text-[10px] uppercase font-bold tracking-wide text-rose-700 bg-rose-50 px-2 py-0.5 rounded-full border border-rose-200">
                     Cédula Escolar Oficial
                   </span>
                   {schoolInfo.cct && (
@@ -608,127 +637,144 @@ export default function TeacherRegistrationView({
                       CCT: {schoolInfo.cct}
                     </span>
                   )}
-                  <span className="text-xs text-slate-500 font-medium">• {schoolInfo.zone || 'Zona Escolar'}</span>
-                  {schoolInfo.inspection && (
-                    <span className="text-xs text-slate-500 font-medium">• {schoolInfo.inspection}</span>
-                  )}
                 </div>
-                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 mt-0.5">
+                <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-snug break-words">
                   {schoolInfo.name}
                 </h2>
                 <p className="text-xs text-slate-600 mt-0.5">
                   Profesor(a) a cargo: <strong className="text-slate-800">{schoolInfo.coachName || 'Sin asignar'}</strong>
                 </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <span className="text-[11px] text-slate-600 font-medium bg-slate-100 border border-slate-200/80 px-2 py-0.5 rounded-md">
+                    {schoolInfo.zone || 'Zona Escolar'}
+                  </span>
+                  {schoolInfo.inspection && (
+                    <span className="text-[11px] text-slate-600 font-medium bg-slate-100 border border-slate-200/80 px-2 py-0.5 rounded-md">
+                      {schoolInfo.inspection}
+                    </span>
+                  )}
+                </div>
               </div>
             ) : (
-              <div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[10px] uppercase font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                  <span className="text-[10px] uppercase font-bold tracking-wide text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
                     Sin Escuela Registrada • Ejemplo
                   </span>
                   <span className="text-[10px] font-mono font-semibold bg-slate-200/70 text-slate-400 px-2 py-0.5 rounded-full border border-slate-300/70">
                     CCT: Ej. 21EPR0101A
                   </span>
-                  <span className="text-xs text-slate-400 font-medium">• Ej. Zona Escolar 04</span>
-                  <span className="text-xs text-slate-400 font-medium">• Ej. Inspección 12</span>
                 </div>
-                <h2 className="text-base sm:text-lg font-bold text-slate-400 italic mt-0.5">
+                <h2 className="text-base sm:text-lg font-bold text-slate-400 italic leading-snug">
                   Ej. Esc. Primaria Benito Juárez
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Profesor(a) a cargo: <span className="font-semibold text-slate-400">Ej. Prof. Roberto González</span>
                 </p>
-                <p className="text-[11px] text-amber-700 font-semibold mt-1">
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                  <span className="text-[11px] text-slate-400 font-medium bg-slate-100/80 border border-slate-200 px-2 py-0.5 rounded-md">
+                    Ej. Zona Escolar 04
+                  </span>
+                  <span className="text-[11px] text-slate-400 font-medium bg-slate-100/80 border border-slate-200 px-2 py-0.5 rounded-md">
+                    Ej. Inspección 12
+                  </span>
+                </div>
+                <p className="text-[11px] text-amber-700 font-semibold mt-1.5">
                   Aún no hay registro de tu escuela. Haz clic en &ldquo;Registrar / Elegir Mi Escuela&rdquo; para comenzar.
                 </p>
               </div>
             )}
           </div>
 
-          {/* Botones Integrados: Cambiar Escuela + Mesa de Control + Excel + Relevos */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* BOTÓN CLAVE: CAMBIAR O REGISTRAR ESCUELA */}
-            <button
-              type="button"
-              onClick={() => setIsSchoolModalOpen(true)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-2xs ${
-                schoolInfo
-                  ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-300'
-                  : 'bg-rose-500 hover:bg-rose-600 text-white border border-rose-600'
-              }`}
-              title="Cambiar a otra escuela o registrar una nueva institución"
-            >
-              <ArrowLeftRight className={`w-3.5 h-3.5 ${schoolInfo ? 'text-rose-600' : 'text-white'}`} />
-              <span>{schoolInfo ? 'Cambiar / Registrar Escuela' : 'Registrar / Elegir Mi Escuela'}</span>
-            </button>
+          {/* Botones Integrados: Fila Principal + Fila Secundaria Simétrica */}
+          <div className="flex flex-col gap-2 w-full xl:w-auto xl:min-w-[380px]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSchoolModalOpen(true)}
+                className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors shadow-2xs ${
+                  schoolInfo
+                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                    : 'bg-rose-500 hover:bg-rose-600 text-white border border-rose-600'
+                }`}
+                title="Cambiar a otra escuela o registrar una nueva institución"
+              >
+                <ArrowLeftRight className={`w-3.5 h-3.5 shrink-0 ${schoolInfo ? 'text-rose-600' : 'text-white'}`} />
+                <span className="truncate">{schoolInfo ? 'Cambiar / Registrar Escuela' : 'Registrar / Elegir Mi Escuela'}</span>
+              </button>
 
-            {/* BOTÓN PROMINENTE DE MESA DE CONTROL INTEGRADO */}
-            <button
-              type="button"
-              onClick={() => {
-                if (isAdmin) {
-                  onOpenControlDesk();
-                } else {
-                  onOpenAdminLogin();
-                }
-              }}
-              className="px-3.5 py-2 bg-slate-900 hover:bg-black text-white font-bold rounded-xl text-xs flex items-center space-x-1.5 transition-colors shadow-xs"
-              title="Acceso a la Mesa de Control Central con contraseña"
-            >
-              {isAdmin ? <Unlock className="w-3.5 h-3.5 text-amber-400" /> : <Lock className="w-3.5 h-3.5 text-rose-400" />}
-              <span>{isAdmin ? 'Mesa de Control (Activa)' : 'Mesa de Control (Organizador)'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (isAdmin) {
+                    onOpenControlDesk();
+                  } else {
+                    onOpenAdminLogin();
+                  }
+                }}
+                className="px-3.5 py-2.5 bg-slate-900 hover:bg-black text-white font-bold rounded-xl text-xs flex items-center justify-center space-x-1.5 transition-colors shadow-xs"
+                title="Acceso a la Mesa de Control Central con contraseña"
+              >
+                {isAdmin ? <Unlock className="w-3.5 h-3.5 text-amber-400 shrink-0" /> : <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
+                <span className="truncate">{isAdmin ? 'Mesa de Control (Activa)' : 'Mesa de Control (Organizador)'}</span>
+              </button>
+            </div>
 
-            <button
-              onClick={downloadExcelRegistrationTemplate}
-              className="px-3 py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition-colors shadow-xs"
-            >
-              <Download className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Plantilla Excel</span>
-            </button>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={downloadExcelRegistrationTemplate}
+                className="px-2.5 py-2 bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-xl text-[11px] sm:text-xs font-semibold flex items-center justify-center space-x-1.5 transition-colors shadow-2xs"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span className="truncate">Plantilla</span>
+              </button>
 
-            <button
-              onClick={() => {
-                if (!schoolInfo) {
-                  alert('Primero debes registrar o seleccionar tu escuela antes de subir un archivo Excel.');
-                  setIsSchoolModalOpen(true);
-                  return;
-                }
-                fileInputRef.current?.click();
-              }}
-              disabled={excelLoading || isLockedForTeacher}
-              className={`px-3 py-2 border rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-xs ${
-                isLockedForTeacher
-                  ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
-              }`}
-              title={isLockedForTeacher ? 'Carga masiva bloqueada por fecha límite' : 'Subir archivo Excel de alumnos'}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>{excelLoading ? 'Cargando...' : 'Subir Excel'}</span>
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".xlsx,.xls,.csv"
-              className="hidden"
-              onChange={handleExcelUpload}
-            />
+              <button
+                type="button"
+                onClick={() => {
+                  if (!schoolInfo) {
+                    toast.warning('Primero debes registrar o seleccionar tu escuela antes de subir un archivo Excel.');
+                    setIsSchoolModalOpen(true);
+                    return;
+                  }
+                  fileInputRef.current?.click();
+                }}
+                disabled={excelLoading || isLockedForTeacher}
+                className={`px-2.5 py-2 border rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors shadow-2xs ${
+                  isLockedForTeacher
+                    ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border-emerald-200'
+                }`}
+                title={isLockedForTeacher ? 'Carga masiva bloqueada por fecha límite' : 'Subir archivo Excel de alumnos'}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{excelLoading ? 'Cargando...' : 'Subir Excel'}</span>
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                className="hidden"
+                onChange={handleExcelUpload}
+              />
 
-            <button
-              onClick={() => {
-                if (!schoolInfo) {
-                  alert('Primero debes registrar o seleccionar tu escuela para armar equipos de relevos.');
-                  setIsSchoolModalOpen(true);
-                  return;
-                }
-                setIsRelayModalOpen(true);
-              }}
-              className="px-3 py-2 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-xs"
-            >
-              <Users className="w-3.5 h-3.5" />
-              <span>Armar Relevos</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!schoolInfo) {
+                    toast.warning('Primero debes registrar o seleccionar tu escuela para armar equipos de relevos.');
+                    setIsSchoolModalOpen(true);
+                    return;
+                  }
+                  setIsRelayModalOpen(true);
+                }}
+                className="px-2.5 py-2 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-xl text-[11px] sm:text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors shadow-2xs"
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Relevos</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -918,9 +964,22 @@ export default function TeacherRegistrationView({
             </div>
 
             {formError && (
-              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-semibold flex items-center space-x-1.5">
-                <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
-                <span>{formError}</span>
+              <div className="p-2.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl text-xs font-semibold space-y-2">
+                <div className="flex items-start space-x-1.5">
+                  <AlertCircle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+                {formError.includes('Ya existe un alumno llamado') && (
+                  <label className="flex items-center space-x-2 text-[11px] text-rose-900 cursor-pointer pl-5">
+                    <input
+                      type="checkbox"
+                      checked={allowDuplicateName}
+                      onChange={(e) => setAllowDuplicateName(e.target.checked)}
+                      className="rounded text-rose-600 focus:ring-rose-400"
+                    />
+                    <span>Permitir registro duplicado (son alumnos homónimos)</span>
+                  </label>
+                )}
               </div>
             )}
 

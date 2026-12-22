@@ -12,10 +12,12 @@ import {
   Unlock,
   ShieldCheck,
   AlertTriangle,
-  Database
+  Database,
+  MessageSquare
 } from 'lucide-react';
 import { syncFullTournamentToCloud } from '../services/cloudSync';
 import { MASTER_RECOVERY_KEY } from '../utils/storage';
+import { useToast } from '../context/ToastContext';
 
 export default function CloudSyncModal({
   isOpen,
@@ -23,8 +25,10 @@ export default function CloudSyncModal({
   cloudSession,
   onUpdateCloudSession,
   adminPin = 'atletismo2026',
-  fullState
+  fullState,
+  cloudStatus = null
 }) {
+  const { toast } = useToast();
   const [roomCode, setRoomCode] = useState(cloudSession?.roomCode || 'ATLETISMO-2026');
   const [isSyncing, setIsSyncing] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -63,7 +67,7 @@ export default function CloudSyncModal({
       setShowOfflineChallenge(false);
       setOfflinePasswordInput('');
       setOfflineError('');
-      alert('Sistema desconectado. Operando en Modo Offline (Local).');
+      toast.warning('Sistema desconectado. Operando en Modo Offline (Local).');
     } else {
       setOfflineError('Contraseña incorrecta. Se requiere la clave de Mesa de Control para poner el sistema offline.');
     }
@@ -79,15 +83,16 @@ export default function CloudSyncModal({
     };
     onUpdateCloudSession(updated);
     setShowOfflineChallenge(false);
+    toast.success(`Conectando a la sala en vivo "${updated.roomCode}".`);
   };
 
   const handleSyncNow = async () => {
     setIsSyncing(true);
     try {
       await syncFullTournamentToCloud(roomCode.trim().toUpperCase(), fullState);
-      alert('¡Sincronización completa! Todos los atletas, escuelas y tiempos ya están en la nube.');
+      toast.success('Sincronización completa: atletas, escuelas y tiempos publicados en la nube.');
     } catch (err) {
-      alert(`Error al sincronizar: ${err.message}`);
+      toast.error(`Error al sincronizar: ${err.message}`);
     } finally {
       setIsSyncing(false);
     }
@@ -97,9 +102,21 @@ export default function CloudSyncModal({
   const shareableUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(shareableUrl);
+    navigator.clipboard?.writeText(shareableUrl);
     setCopied(true);
+    toast.success('Enlace directo copiado al portapapeles.');
     setTimeout(() => setCopied(false), 2500);
+  };
+
+  const handleShareWhatsApp = () => {
+    const cleanRoom = roomCode.trim().toUpperCase() || 'ATLETISMO-2026';
+    const message =
+      `*ATLETISMO ESCOLAR PRO - ENLACE OFICIAL*\n\n` +
+      `Sala del torneo: *${cleanRoom}*\n` +
+      `Abre este enlace para inscribir alumnos o consultar resultados en vivo:\n` +
+      `${shareableUrl}\n\n` +
+      `_Sincronizado en tiempo real._`;
+    window.open(`https://wa.me/?text=${encodeURIComponent(message)}`, '_blank');
   };
 
   return (
@@ -141,9 +158,24 @@ export default function CloudSyncModal({
                 <div>
                   <div className="flex items-center space-x-2">
                     <span className="text-xs sm:text-sm font-black text-slate-900">
-                      {cloudSession?.enabled ? '🟢 Nube Conectada en Vivo (Predeterminada)' : '⚪ Modo Offline (Desconectado)'}
+                      {!cloudSession?.enabled
+                        ? 'Modo Offline (Desconectado)'
+                        : cloudStatus?.isBrowserOnline === false || cloudStatus?.status === 'error'
+                        ? 'Sin conexión — guardando en caché local'
+                        : cloudStatus?.status === 'connecting'
+                        ? 'Conectando a la nube en vivo...'
+                        : 'Sincronizado en vivo con la nube'}
                     </span>
                   </div>
+                  {cloudSession?.enabled && (
+                    <p className="text-[11px] text-slate-600 mt-0.5">
+                      {cloudStatus?.isBrowserOnline === false || cloudStatus?.status === 'error'
+                        ? 'Los cambios se guardan en este dispositivo y se sincronizarán al recuperar señal.'
+                        : cloudStatus?.lastSyncAt
+                        ? `Última sincronización: ${new Date(cloudStatus.lastSyncAt).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                        : 'Sincronización multi-estación lista.'}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -228,8 +260,14 @@ export default function CloudSyncModal({
               <button
                 type="button"
                 onClick={() => {
-                  onUpdateCloudSession({ ...cloudSession, roomCode: roomCode.trim().toUpperCase() });
-                  alert('Código de sala actualizado y vinculado.');
+                  const clean = roomCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+                  if (!clean) {
+                    toast.error('Ingresa un código de sala válido (letras, números, - o _).');
+                    return;
+                  }
+                  setRoomCode(clean);
+                  onUpdateCloudSession({ ...cloudSession, roomCode: clean });
+                  toast.success(`Sala cambiada a "${clean}".`);
                 }}
                 className="px-3.5 py-1.5 bg-slate-900 hover:bg-black text-white text-xs font-bold rounded-xl transition-colors shadow-2xs"
               >
@@ -239,17 +277,17 @@ export default function CloudSyncModal({
           </div>
 
           {/* Enlace Compartible para Celulares */}
-          <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-1.5">
+          <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-2">
             <span className="text-[11px] font-bold text-slate-700 flex items-center space-x-1.5">
               <Smartphone className="w-3.5 h-3.5 text-sky-600" />
               <span>Link directo para jueces en pista y campo:</span>
             </span>
-            <div className="flex items-center space-x-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
                 readOnly
                 value={shareableUrl}
-                className="flex-1 bg-white text-slate-600 text-xs font-mono rounded-xl px-3 py-2 border border-slate-200 truncate"
+                className="flex-1 min-w-[180px] bg-white text-slate-600 text-xs font-mono rounded-xl px-3 py-2 border border-slate-200 truncate"
               />
               <button
                 type="button"
@@ -258,6 +296,14 @@ export default function CloudSyncModal({
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copied ? 'Copiado' : 'Copiar Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleShareWhatsApp}
+                className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1 transition-colors shadow-2xs shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Compartir por WhatsApp</span>
               </button>
             </div>
           </div>

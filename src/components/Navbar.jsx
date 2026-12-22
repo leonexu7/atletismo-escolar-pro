@@ -27,6 +27,7 @@ export default function Navbar({
   onOpenSettings,
   onOpenCloudModal,
   cloudSession,
+  cloudStatus = null,
   readyAwardsCount = 0,
   athletesCount = 0
 }) {
@@ -71,15 +72,15 @@ export default function Navbar({
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-40 shadow-xs">
-      {/* 1. Logotipo Institucional Oficial como BANDA ENCABEZADO CONTINUA (Sin huecos en laptops) */}
+      {/* 1. Logotipo Institucional Oficial centrado sin repetición ni recortes */}
       {shouldShowInstitutionalHeader && (
         <div
-          className="w-full h-11 sm:h-14 md:h-16 bg-white border-b border-slate-200/90 shadow-2xs overflow-hidden"
+          className="w-full h-11 sm:h-14 md:h-16 bg-white border-b border-slate-200/90 shadow-2xs overflow-hidden px-3"
           style={{
             backgroundImage: `url(${activeLogo})`,
-            backgroundRepeat: 'repeat-x',
-            backgroundPosition: 'left center',
-            backgroundSize: 'auto 100%'
+            backgroundRepeat: 'no-repeat',
+            backgroundPosition: 'center',
+            backgroundSize: 'contain'
           }}
           title="Gobierno del Estado de Puebla - Secretaría de Educación Pública"
           role="banner"
@@ -128,19 +129,44 @@ export default function Navbar({
           )}
 
           {/* Estado de Nube */}
-          <button
-            onClick={onOpenCloudModal}
-            className={`flex items-center space-x-1 text-[11px] px-2 py-0.5 rounded border transition-colors ${
-              cloudSession?.enabled
-                ? 'bg-emerald-950/80 border-emerald-600/60 text-emerald-300'
-                : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-white'
-            }`}
-          >
-            <Wifi className={`w-3 h-3 ${cloudSession?.enabled ? 'text-emerald-400 animate-pulse' : ''}`} />
-            <span className="hidden sm:inline">
-              {cloudSession?.enabled ? cloudSession.roomCode : 'Offline'}
-            </span>
-          </button>
+          {(() => {
+            const isOnlineEnabled = Boolean(cloudSession?.enabled);
+            const isNetOffline = cloudStatus?.isBrowserOnline === false;
+            const isErr = cloudStatus?.status === 'error';
+            const badgeStyle = !isOnlineEnabled || isNetOffline
+              ? 'bg-amber-950/80 border-amber-600/60 text-amber-300'
+              : isErr
+              ? 'bg-rose-950/80 border-rose-600/60 text-rose-300'
+              : 'bg-emerald-950/80 border-emerald-600/60 text-emerald-300';
+            const dotStyle = !isOnlineEnabled || isNetOffline
+              ? 'text-amber-400'
+              : isErr
+              ? 'text-rose-400 animate-pulse'
+              : 'text-emerald-400 animate-pulse';
+            const tooltip = !isOnlineEnabled
+              ? 'Modo local offline'
+              : isNetOffline
+              ? 'Sin señal de internet — guardando en caché local'
+              : isErr
+              ? 'Reconectando con la nube...'
+              : `Sincronizado en vivo (${cloudSession.roomCode})`;
+            const textLabel = !isOnlineEnabled || isNetOffline
+              ? 'Offline / Local'
+              : isErr
+              ? 'Reconectando'
+              : cloudSession.roomCode;
+
+            return (
+              <button
+                onClick={onOpenCloudModal}
+                title={tooltip}
+                className={`flex items-center space-x-1 text-[11px] px-2 py-0.5 rounded border transition-colors ${badgeStyle}`}
+              >
+                <Wifi className={`w-3 h-3 ${dotStyle}`} />
+                <span className="hidden sm:inline">{textLabel}</span>
+              </button>
+            );
+          })()}
 
           {isAdmin && (
             <button

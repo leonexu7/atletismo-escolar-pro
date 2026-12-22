@@ -105,16 +105,25 @@ export function getFirestoreDB() {
  * Suscribe a la Mesa de Control y Pantalla en Vivo a las actualizaciones en tiempo real
  * emitidas por cualquier juez o registro de maestro desde cualquier parte.
  */
-export function subscribeToLiveTournament(roomCode = 'ATLETISMO-2026', onUpdateCallback) {
+export function subscribeToLiveTournament(roomCode = 'ATLETISMO-2026', onUpdateCallback, onStatusChange = null) {
   const db = getFirestoreDB();
-  if (!db) return () => {};
+  if (!db) {
+    onStatusChange?.({ status: 'offline' });
+    return () => {};
+  }
 
+  onStatusChange?.({ status: 'connecting' });
   const cleanRoom = (roomCode || 'ATLETISMO-2026').trim().toUpperCase();
   const docRef = doc(db, 'atletismo_tournaments', cleanRoom);
 
   const unsubscribe = onSnapshot(
     docRef,
     (docSnap) => {
+      onStatusChange?.({
+        status: 'connected',
+        lastSyncAt: new Date().toISOString(),
+        fromCache: Boolean(docSnap.metadata?.fromCache)
+      });
       if (docSnap.exists()) {
         const cloudData = docSnap.data();
         // Aislamiento de datos: verificar que pertenece a atletismo
@@ -127,6 +136,7 @@ export function subscribeToLiveTournament(roomCode = 'ATLETISMO-2026', onUpdateC
     },
     (error) => {
       console.warn('Conexión en vivo Firestore interrumpida, operando con caché local:', error.message);
+      onStatusChange?.({ status: 'error', error: error.message });
     }
   );
 
