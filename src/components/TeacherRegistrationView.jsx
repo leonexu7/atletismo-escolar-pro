@@ -686,39 +686,21 @@ export default function TeacherRegistrationView({
             )}
           </div>
 
-          {/* Botones Integrados: Fila Principal + Fila Secundaria Simétrica */}
-          <div className="flex flex-col gap-2 w-full xl:w-auto xl:min-w-[380px]">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setIsSchoolModalOpen(true)}
-                className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors shadow-2xs ${
-                  schoolInfo
-                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
-                    : 'bg-rose-500 hover:bg-rose-600 text-white border border-rose-600'
-                }`}
-                title="Cambiar a otra escuela o registrar una nueva institución"
-              >
-                <ArrowLeftRight className={`w-3.5 h-3.5 shrink-0 ${schoolInfo ? 'text-rose-600' : 'text-white'}`} />
-                <span className="truncate">{schoolInfo ? 'Cambiar / Registrar Escuela' : 'Registrar / Elegir Mi Escuela'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  if (isAdmin) {
-                    onOpenControlDesk();
-                  } else {
-                    onOpenAdminLogin();
-                  }
-                }}
-                className="px-3.5 py-2.5 bg-slate-900 hover:bg-black text-white font-bold rounded-xl text-xs flex items-center justify-center space-x-1.5 transition-colors shadow-xs"
-                title="Acceso a la Mesa de Control Central con contraseña"
-              >
-                {isAdmin ? <Unlock className="w-3.5 h-3.5 text-amber-400 shrink-0" /> : <Lock className="w-3.5 h-3.5 text-rose-400 shrink-0" />}
-                <span className="truncate">{isAdmin ? 'Mesa de Control (Activa)' : 'Mesa de Control (Organizador)'}</span>
-              </button>
-            </div>
+          {/* Botones Integrados: Acción Principal + Fila Secundaria Simétrica */}
+          <div className="flex flex-col gap-2 w-full xl:w-auto xl:min-w-[340px]">
+            <button
+              type="button"
+              onClick={() => setIsSchoolModalOpen(true)}
+              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 transition-colors shadow-2xs ${
+                schoolInfo
+                  ? 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                  : 'bg-rose-500 hover:bg-rose-600 text-white border border-rose-600'
+              }`}
+              title="Cambiar a otra escuela o registrar una nueva institución"
+            >
+              <ArrowLeftRight className={`w-3.5 h-3.5 shrink-0 ${schoolInfo ? 'text-rose-600' : 'text-white'}`} />
+              <span className="truncate">{schoolInfo ? 'Cambiar / Registrar Escuela' : 'Registrar / Elegir Mi Escuela'}</span>
+            </button>
 
             <div className="grid grid-cols-3 gap-2">
               <button
